@@ -88,7 +88,8 @@ Things that don't change every frame (the backdrop, crowd rows and skull notes) 
 - `neck` draws the lanes and notes in perspective. A note's distance is the time left until it is due.
 - `string_light` draws the beam on a pressed string.
 - `chain_line`, `arc` and `finale` draw the lines and lightning of a chain.
-- `dance` chooses the skeleton's pose from the beat, how busy the song is, misses and rage.
+- `wreck` breaks a missed skull in two.
+- `dance` chooses the skeleton's pose from the beat, how busy the song is, misses and rage. Misses in a row make him sag, and a bad one knocks his skull off for a moment.
 - `fans` moves the crowd.
 
 If the system asks for reduced motion, the skeleton and crowd stop dancing and the string effects are simpler.

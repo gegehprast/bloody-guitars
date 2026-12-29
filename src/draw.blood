@@ -275,24 +275,26 @@ priv fn limb(mut p: Pen, points: [(f32, f32)], w: f32) {
 /// picking arm from -1 to 1, `fret` slides the other hand along the neck, `sway`
 /// leans the body, `lift` raises the left (below 0) or right foot, `raise` holds
 /// the guitar high, `flinch` recoils, and `wild` whirls the hair round to `spin`.
+/// `slump` sags with shame, and `pop`, from 0 to 1, throws the skull up and back.
 @derive(Copy)
-pub struct Pose { nod: f32 = 0.2, side: f32 = 0.0, strum: f32 = 0.0, fret: f32 = 0.5, sway: f32 = 0.0, lift: f32 = 0.0, raise: f32 = 0.0, flinch: f32 = 0.0, wild: f32 = 0.0, spin: f32 = 0.0, rage: bool = false }
+pub struct Pose { nod: f32 = 0.2, side: f32 = 0.0, strum: f32 = 0.0, fret: f32 = 0.5, sway: f32 = 0.0, lift: f32 = 0.0, raise: f32 = 0.0, flinch: f32 = 0.0, wild: f32 = 0.0, spin: f32 = 0.0, slump: f32 = 0.0, pop: f32 = 0.0, rage: bool = false }
 
 /// The guitarist, `size` pixels tall with feet at (x, y).
 pub fn guitarist(mut p: Pen, x: f32, y: f32, size: f32, pose: Pose) {
     let bend = pose.nod * 0.5
     let lean = pose.sway + pose.flinch * 0.09
     let hip = lean * 4.4
+    let sink = pose.slump * 0.6
     p.save()
     p.move_by(x, y)
     p.scale(size / 10.0)
     for side in 0..2 {
         let d = if side == 0 { -1.0 } else { 1.0 }
         let up = std.f32.max(0.0, d * pose.lift)
-        limb(mut p, [(d * 0.5 + hip, bend * 0.3 - 4.4), (d * (1.25 + up * 0.35) + hip * 0.5, bend * 0.2 - 2.4 - up * 0.8), (d * 1.7, -0.5 - up)], 0.34)
+        limb(mut p, [(d * 0.5 + hip, bend * 0.3 - 4.4 + sink), (d * (1.25 + up * 0.35 + pose.slump * 0.5) + hip * 0.5, bend * 0.2 - 2.4 - up * 0.8 + sink * 0.4), (d * 1.7, -0.5 - up)], 0.34)
         p.shape([(d * 1.3, -1.5 - up), (d * 2.1, -1.4 - up), (d * 2.15, -0.6 - up), (d * 2.8, -0.25 - up), (d * 2.8, -up), (d * 1.25, -up)], INK)
     }
-    p.move_by(0.0, bend * 0.4)
+    p.move_by(0.0, bend * 0.4 + sink)
     p.turn(lean - 0.06 - bend * 0.12)
     // Vest, spine and ribs.
     p.shape([(-1.5, -7.5), (1.5, -7.5), (1.05, -4.1), (-1.05, -4.1)], INK)
@@ -311,10 +313,14 @@ pub fn guitarist(mut p: Pen, x: f32, y: f32, size: f32, pose: Pose) {
     // The whirl starts and ends at rest.
     let whirl = pose.wild * (pose.spin * 0.5).sin()
     let hx = -0.2 - bend * 0.9 + toss * 0.45 + whirl * pose.spin.sin() * 0.8 + pose.flinch * 0.35
-    let hy = bend * 1.2 - 8.7 + whirl * (1.0 - pose.spin.cos()) * 0.35
+    let hy = bend * 1.2 - 8.7 + whirl * (1.0 - pose.spin.cos()) * 0.35 + pose.slump * 0.3
     let trail = whirl * ((pose.spin - 1.1).sin() * 2.4 - pose.spin.sin()) - toss * 0.9 - pose.flinch * 0.8
     let fly = whirl * (1.0 - (pose.spin - 1.1).cos()) * 1.3 + pose.flinch * 0.5
     limb(mut p, [(0.0, -7.4), (hx, hy + 0.5)], 0.24)
+    // Off its neck, the skull flies up, turns over and lands again.
+    let air = pose.pop * (1.0 - pose.pop) * 4.0
+    hx -= air * 0.35
+    hy -= air * 2.1
     for i in 0..9 {
         let q = i.to_f32() / 8.0 - 0.5
         p.path()
@@ -324,7 +330,7 @@ pub fn guitarist(mut p: Pen, x: f32, y: f32, size: f32, pose: Pose) {
     }
     p.save()
     p.move_by(hx, hy)
-    p.turn(toss * 0.2 + whirl * pose.spin.sin() * 0.3 + pose.flinch * 0.28)
+    p.turn(toss * 0.2 + whirl * pose.spin.sin() * 0.3 + pose.flinch * 0.28 - pose.pop * std.f32.TAU)
     skull(mut p, 0.0, 0.0, 0.98, BONE, bend * -2.0)
     if pose.rage {
         p.disc(-0.4, -0.05, 0.16, 0xFF3B2E)
@@ -333,13 +339,13 @@ pub fn guitarist(mut p: Pen, x: f32, y: f32, size: f32, pose: Pose) {
     p.restore()
     // A red flying V.
     let gx = pose.raise * 0.5 - 0.4
-    let gy = -4.9 - pose.raise * 0.5
-    let tilt = -0.42 - pose.raise * 0.36
+    let gy = -4.9 - pose.raise * 0.5 + pose.slump * 0.15
+    let tilt = -0.42 - pose.raise * 0.36 + pose.slump * 0.34
     // The fretting arm goes behind the neck and comes up around it from below.
     let n = 3.1 + pose.fret * 1.4
     let fx = gx + n * tilt.cos() - 0.3 * tilt.sin()
     let fy = gy + n * tilt.sin() + 0.3 * tilt.cos()
-    limb(mut p, [(1.4, -7.3), (1.95 + pose.fret * 0.8 + pose.raise * 0.5, -4.75 - pose.fret * 0.15 - pose.raise * 0.9), (fx, fy)], 0.28)
+    limb(mut p, [(1.4, -7.3), (1.95 + pose.fret * 0.8 + pose.raise * 0.5, -4.75 - pose.fret * 0.15 - pose.raise * 0.9 + pose.slump * 0.35), (fx, fy)], 0.28)
     p.disc(fx, fy, 0.3, BONE)
     p.line(INK, 0.14)
     p.save()
@@ -368,9 +374,11 @@ pub fn guitarist(mut p: Pen, x: f32, y: f32, size: f32, pose: Pose) {
     }
     p.restore()
     // The picking arm in front.
-    let px = gx - 0.3
-    let py = gy + 0.15 + pose.strum * 0.55
-    limb(mut p, [(-1.4, -7.3), (-2.5, -5.6 - pose.raise * 0.4), (px - 0.05, py)], 0.28)
+    // It lets go to reach for a flying skull.
+    let reach = std.f32.min(1.0, air * 1.3)
+    let px = (gx - 0.3) * (1.0 - reach) - 1.9 * reach
+    let py = (gy + 0.15 + pose.strum * 0.55) * (1.0 - reach) - 9.6 * reach
+    limb(mut p, [(-1.4, -7.3), (-2.5 - reach * 0.5, -5.6 - pose.raise * 0.4 - reach * 1.7), (px - 0.05, py)], 0.28)
     p.disc(px, py, 0.33, BONE)
     p.line(INK, 0.14)
     p.restore()
@@ -459,12 +467,21 @@ pub fn neck(mut p: Pen, v: View, r: bloody.round.Round, beats: [f32], rules: blo
         strip(mut p, v, lane + 0.485, lane + 0.515, far, front, if r.raging { 0xFFD9A0 } else { 0xBFA28C })
     }
     for l in 0..5 {
-        let x = v.x(l.to_f32() + 0.5, 0.0)
+        // A fret shakes after a miss.
+        let sore = r.sore[l]
+        let x = v.x(l.to_f32() + 0.5, 0.0) + (if rules.calm { 0.0 } else { (sore * 24.0).sin() * sore * u * 0.1 })
         let k = u * (if r.held[l] { 0.86 } else { 1.0 + r.flash[l] * 0.15 })
         p.blob(x, v.near, k * 0.9, k * 0.5, 0.0, INK)
         p.path()
         p.oval(x, v.near, k * 0.76, k * 0.4, 0.0)
         p.line(lane_color(l), u * 0.17)
+        if sore > 0.02 {
+            p.alpha(sore)
+            p.path()
+            p.oval(x, v.near, k * 0.76, k * 0.4, 0.0)
+            p.line(0x7A0A12, u * 0.19)
+            p.alpha(1.0)
+        }
         if r.flash[l] > 0.02 {
             p.alpha(r.flash[l])
             p.blob(x, v.near, u * 0.7, u * 0.36, 0.0, lane_color(l))
@@ -476,6 +493,8 @@ pub fn neck(mut p: Pen, v: View, r: bloody.round.Round, beats: [f32], rules: blo
         if r.notes[c.to].t - t > front * look { chain_line(mut p, v, r, c, look, rules.calm) }
     }
     for f in r.finales { finale(mut p, v, r, f, look, rules.calm) }
+    // Under the notes, so that they never hide what comes next.
+    for w in r.wrecks { wreck(mut p, v, w, (w.t - t) / look, rules.calm) }
     // Notes, far to near.
     let i = r.first
     while i < r.notes.len() && (r.notes[i].t - t) / look < far { i += 1 }
@@ -631,13 +650,14 @@ priv fn note(mut p: Pen, v: View, r: bloody.round.Round, n: bloody.round.Live, z
         let color = if missed { 0x5B3A35 } else if n.hold { 0xFFFFFF } else if cursed { BONE } else { lane_color(n.lane) }
         if b > a { strip(mut p, v, lane + 0.36, lane + 0.64, b, a, color) }
     }
-    if n.mark != .Hit && z > front {
+    // A missed skull breaks apart instead: see `wreck`.
+    if n.mark == .Waiting && z > front {
         let k = v.half / 5.0 * 0.98 * v.k(z)
         let x = v.x(lane + 0.5, z)
         let y = v.y(z)
         p.alpha(shown * 0.55)
         p.blob(x, y + k * 0.2, k * 0.95, k * 0.4, 0.0, INK)
-        p.alpha(if missed { shown * 0.35 } else { shown })
+        p.alpha(shown)
         if cursed {
             p.path()
             p.oval(x, y + k * 0.2, k * 1.02, k * 0.46, 0.0)
@@ -650,6 +670,58 @@ priv fn note(mut p: Pen, v: View, r: bloody.round.Round, n: bloody.round.Live, z
 }
 
 // ---------- a whole frame ----------
+
+/// A lane's colour with the life gone out of it.
+priv fn dead_color(lane: u64) -> u32 { match lane { 0 => 0x6B7A5E, 1 => 0x85595A, 2 => 0x8C7F5C, 3 => 0x5F7186, _ => 0x8A6C55 } }
+
+/// A missed skull cracks, then its halves jump up, come apart and tumble off the neck.
+/// `z` is where the note itself would be by now.
+priv fn wreck(mut p: Pen, v: View, w: bloody.round.Wreck, z: f32, calm: bool) {
+    let age = 1.0 - w.life
+    // It rides on a little, then stays put.
+    let at = std.f32.max(z, -0.06)
+    let k = v.half / 5.0 * 0.98 * v.k(at)
+    let x = v.x(w.lane.to_f32() + 0.5, at)
+    let y = v.y(at) - k * 0.08
+    let r = k * 0.84
+    // How far it has come apart, after a moment when it only shows the crack.
+    let s = if calm { 0.0 } else { std.f32.max(0.0, age - 0.14) }
+    let shake = if calm || age > 0.14 { 0.0 } else { (age * 110.0).sin() * k * 0.06 }
+    p.alpha(std.f32.min(1.0, w.life * (if calm { 1.2 } else { 2.6 })))
+    // The crack, from the crown to the jaw.
+    let crack: Vec<(f32, f32)> = [(0.1, -1.3), (0.12, -0.95), (-0.14, -0.55), (0.16, -0.2), (-0.1, 0.18), (0.14, 0.55), (-0.04, 0.85), (0.02, 1.3)]
+    for side in 0..2 {
+        let d: f32 = if side == 0 { -1.0 } else { 1.0 }
+        let spin = 0.8 + chance(side, w.seed) * 0.9
+        p.save()
+        p.move_by(x + shake + d * (0.03 * r + s * k * 1.7), y + k * (s * s * 10.0 - s * 7.0))
+        p.turn(d * s * spin * 1.6)
+        p.scale(r)
+        let half: Vec<(f32, f32)> = [(d * 1.6, -1.3)]
+        for c in crack { half.push(c) }
+        half.push((d * 1.6, 1.3))
+        p.trace(half)
+        p.clip()
+        skull(mut p, 0.0, 0.0, 1.0, dead_color(w.lane), 0.0)
+        p.trace(crack[1..7])
+        p.line(INK, 0.14)
+        p.restore()
+    }
+    // Chips of bone.
+    if s > 0.0 {
+        for i in 0..6 {
+            let a = -std.f32.PI * (0.12 + chance(i + 2, w.seed) * 0.76)
+            let far = k * s * (2.2 + chance(i + 9, w.seed) * 2.4)
+            let c = k * (0.07 + chance(i + 17, w.seed) * 0.09)
+            p.save()
+            p.move_by(x + a.cos() * far, y + a.sin() * far + k * (s * s * 8.0 - s * 3.0))
+            p.turn(s * 9.0 + i.to_f32())
+            p.shape([(-c, c * 0.7), (c * 1.1, c * 0.4), (-c * 0.1, -c)], BONE)
+            p.restore()
+        }
+    }
+    p.alpha(1.0)
+}
 
 priv fn next_random(mut seed: u32) -> f32 {
     seed = seed ^ (seed << 13)
@@ -739,11 +811,14 @@ pub fn dance(mut g: bloody.round.Game, clock: f32, dt: f32) -> Pose {
     }
     if g.live && g.round.dead {
         pose.nod = 1.6
+        g.gloom = if g.rules.calm { 1.0 } else { g.gloom + (1.0 - g.gloom) * (1.0 - std.f32.exp(dt * -5.0)) }
+        pose.slump = g.gloom
         g.raise = 0.0
         g.hands = 0.0
         return pose
     }
     if g.rules.calm {
+        g.gloom = 0.0
         g.raise = 0.0
         g.hands = 0.0
         return pose
@@ -765,9 +840,13 @@ pub fn dance(mut g: bloody.round.Game, clock: f32, dt: f32) -> Pose {
     }
     g.energy += (mood - g.energy) * (1.0 - std.f32.exp(dt * -2.0))
     g.raise += ((if high { 1.0 } else { 0.0 }) - g.raise) * (1.0 - std.f32.exp(dt * -9.0))
+    // The more misses in a row, the deeper he sags.
+    let shame = if g.live && g.round.slips > 0 && g.round.now - g.round.missed_at < 1.2 { 0.25 + std.num.min(g.round.slips, 5).to_f32() * 0.15 } else { 0.0 }
+    g.gloom += (shame - g.gloom) * (1.0 - std.f32.exp(dt * (if shame > g.gloom { -10.0 } else { -4.0 })))
+    pose.slump = g.gloom
     g.hands += ((if pose.rage || cheer { 1.0 } else { 0.0 }) - g.hands) * (1.0 - std.f32.exp(dt * -5.0))
-    pose.raise = g.raise
-    pose.nod = dive(b, phase, g.energy)
+    pose.raise = g.raise * (1.0 - g.gloom)
+    pose.nod = dive(b, phase, g.energy) * (1.0 - g.gloom * 0.6) + g.gloom * 0.45
     let next = if phase < 0.8 { b } else { b + 1 }
     pose.side = if next % 4 == 0 { 0.0 } else if next % 2 == 0 { -1.0 } else { 1.0 }
     // Sway more when there is less to play.
@@ -785,6 +864,8 @@ pub fn dance(mut g: bloody.round.Game, clock: f32, dt: f32) -> Pose {
     if g.live {
         let hurt = g.round.now - g.round.missed_at
         if hurt >= 0.0 && hurt < 0.35 { pose.flinch = if hurt < 0.05 { hurt / 0.05 } else { 1.0 - (hurt - 0.05) / 0.3 } }
+        let popped = g.round.now - g.round.popped_at
+        if popped >= 0.0 && popped < 0.75 { pose.pop = popped / 0.75 }
     }
     pose
 }

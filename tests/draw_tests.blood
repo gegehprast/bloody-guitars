@@ -62,3 +62,18 @@ test "reduced motion keeps the guitarist still" {
         assert pose.nod == 0.2 && pose.sway == 0.0 && pose.lift == 0.0 && pose.raise == 0.0
     }
 }
+
+test "misses in a row make the guitarist sag, and a hit cheers him up" {
+    let g = gig(5.0)
+    g.round.slips = 1
+    g.round.missed_at = 5.0
+    let once = bloody.draw.dance(mut g, 0.0, 0.0)
+    for _ in 0..60 { once = bloody.draw.dance(mut g, 0.0, 0.016) }
+    g.round.slips = 5
+    let often = once
+    for _ in 0..60 { often = bloody.draw.dance(mut g, 0.0, 0.016) }
+    assert once.slump > 0.3 && often.slump > once.slump + 0.3
+    g.round.slips = 0
+    for _ in 0..90 { often = bloody.draw.dance(mut g, 0.0, 0.016) }
+    assert often.slump < 0.05
+}

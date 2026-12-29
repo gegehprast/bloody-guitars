@@ -42,6 +42,10 @@ pub struct Arc { a: u64, b: u64, life: f32 = 1.0 }
 @derive(Copy)
 pub struct Finale { chain: u64, life: f32 = 1.0 }
 
+/// A missed note, breaking apart. `t` is when it was due.
+@derive(Copy)
+pub struct Wreck { t: f32, lane: u64, seed: f32, life: f32 = 1.0 }
+
 @derive(Copy)
 pub struct Spark { x: f32, y: f32, vx: f32, vy: f32, r: f32, life: f32, color: u32 }
 
@@ -57,6 +61,7 @@ pub struct Round {
     chains: Vec<Chain>
     arcs: Vec<Arc>
     finales: Vec<Finale>
+    wrecks: Vec<Wreck>
     first: u64 = 0
     score: f64 = 0.0
     streak: u64 = 0
@@ -76,6 +81,9 @@ pub struct Round {
     pending: Option<f32> = .None
     fret: f32 = 0.5
     missed_at: f32 = -9.0
+    // Misses in a row, and when one was bad enough to knock the skeleton's skull off.
+    slips: u64 = 0
+    popped_at: f32 = -9.0
     // Chains finished: in a duel, each throws lightning.
     feats: u64 = 0
     cheer_at: f32 = -9.0
@@ -83,6 +91,8 @@ pub struct Round {
     dead: bool = false
     held: Vec<bool>
     flash: Vec<f32>
+    // How much each fret still hurts from a miss.
+    sore: Vec<f32>
     // Light on each string, and how far up the neck its last pulse has run.
     glow: Vec<f32>
     pulse: Vec<f32>
@@ -103,17 +113,18 @@ pub struct Game {
     // How the band feels, eased from frame to frame: see `bloody.draw.dance`.
     energy: f32
     raise: f32
+    gloom: f32
     hands: f32
     seed: u32
     events: u32
 }
 
 pub fn Game.new() -> Game {
-    Game { rules: Rules {}, chart: bloody.chart.empty(), view: bloody.draw.view(0, 1.0, 1.0), screen: 0, live: false, round: blank(), menu: bloody.menu.Menu.new(), editor: bloody.editor.Editor.new(), sparks: [], beat: 0, energy: 0.5, raise: 0.0, hands: 0.0, seed: 7, events: 0 }
+    Game { rules: Rules {}, chart: bloody.chart.empty(), view: bloody.draw.view(0, 1.0, 1.0), screen: 0, live: false, round: blank(), menu: bloody.menu.Menu.new(), editor: bloody.editor.Editor.new(), sparks: [], beat: 0, energy: 0.5, raise: 0.0, gloom: 0.0, hands: 0.0, seed: 7, events: 0 }
 }
 
 priv fn blank() -> Round {
-    Round { notes: [], phrases: [], chains: [], arcs: [], finales: [], errors: [], word: "", held: Vec.filled(5, false), flash: Vec.filled(5, 0.0), glow: Vec.filled(5, 0.0), pulse: Vec.filled(5, 1.0), bursts: [] }
+    Round { notes: [], phrases: [], chains: [], arcs: [], finales: [], wrecks: [], errors: [], word: "", held: Vec.filled(5, false), flash: Vec.filled(5, 0.0), sore: Vec.filled(5, 0.0), glow: Vec.filled(5, 0.0), pulse: Vec.filled(5, 1.0), bursts: [] }
 }
 
 pub fn start(c: bloody.chart.Chart, level: u64, auto: bool) -> Round {
@@ -195,6 +206,7 @@ priv fn Round.hit(mut r: Round, i: u64, t: f32) {
     r.notes[i].hold = n.dur > 0.0
     r.hits += 1
     r.streak += 1
+    r.slips = 0
     r.longest = std.num.max(r.longest, r.streak)
     if r.streak % 50 == 0 { r.cheer_at = t }
     r.errors.push(late)
@@ -225,6 +237,8 @@ priv fn Round.hit(mut r: Round, i: u64, t: f32) {
 /// Break the streak and lose blood. Returns the events it caused.
 priv fn Round.stumble(mut r: Round, t: f32, cost: f32, nofail: bool) -> u32 {
     let events = if r.streak >= 10 { DULL | CLUNK } else { DULL }
+    r.slips += 1
+    if (r.streak >= 10 || r.slips % 4 == 0) && t - r.popped_at > 1.2 { r.popped_at = t }
     r.streak = 0
     r.blood -= cost
     // Let one flinch finish before the next.
@@ -247,6 +261,7 @@ pub fn Round.wound(mut r: Round, times: u64) -> u32 {
     if r.over { return 0 }
     r.blood = std.f32.max(0.0, r.blood - 0.07 * std.num.min(times, 20).to_f32())
     r.missed_at = r.now
+    r.popped_at = r.now
     r.say("Struck!", VOLT, r.now)
     r.arcs.push(Arc { a: 0, b: 4 })
     r.arcs.push(Arc { a: 4, b: 0 })
@@ -258,6 +273,8 @@ pub fn Round.wound(mut r: Round, times: u64) -> u32 {
 
 priv fn Round.lose(mut r: Round, i: u64, t: f32, nofail: bool) -> u32 {
     r.notes[i].mark = .Missed
+    r.wrecks.push(Wreck { t: r.notes[i].t, lane: r.notes[i].lane, seed: (i % 97).to_f32() })
+    r.sore[r.notes[i].lane] = 1.0
     if r.notes[i].chain >= 0 { r.chains[r.notes[i].chain.to_u64()].broken = true }
     r.misses += 1
     if r.notes[i].phrase >= 0 {
@@ -342,7 +359,11 @@ pub fn Round.press(mut r: Round, lane: u64, t: f32, rules: Rules) -> u32 {
             r.hit(i, t)
             0
         }
-        .None => r.stray(t, rules.nofail),
+        .None => {
+            let events = r.stray(t, rules.nofail)
+            if events & DULL != 0 { r.sore[lane] = 1.0 }
+            events
+        }
     }
 }
 
@@ -418,7 +439,10 @@ pub fn Round.shimmer(mut r: Round, dt: f32) {
     r.arcs.retain { a => a.life > 0.0 }
     for f in mut r.finales { f.life -= dt * 1.2 }
     r.finales.retain { f => f.life > 0.0 }
+    for w in mut r.wrecks { w.life -= dt * 1.5 }
+    r.wrecks.retain { w => w.life > 0.0 }
     for l in 0..5 {
+        r.sore[l] = std.f32.max(0.0, r.sore[l] - dt * 2.8)
         // Quick to light, slow to fade.
         let goal = if r.held[l] { 1.0 } else { 0.0 }
         let rate = if r.held[l] { -18.0 } else { -4.5 }
