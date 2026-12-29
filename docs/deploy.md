@@ -4,6 +4,8 @@ You need a server with Dokploy, a domain, and this repository on GitHub or anoth
 
 ## First deploy
 
+Newer versions of Dokploy have some of these tabs inside **Settings**: **Domains** is under **Networking** there.
+
 1. **Push the repository.** On GitHub, make an empty repository, then:
 
        git remote add origin git@github.com:YOU/bloody-guitars.git
@@ -11,15 +13,15 @@ You need a server with Dokploy, a domain, and this repository on GitHub or anoth
 
 2. **Point the domain at the server** with an A record, such as `guitars.example.com`. Do this first, so that Traefik can get a certificate. The free `sslip.io` domains don't support HTTPS, so they won't do.
 
-3. **Create the service.** In a Dokploy project, create a **Compose** service of type **Docker Compose**. Not Stack, which can't build images. As source, choose the repository and the branch `main`, with compose path `./docker-compose.yml`.
+3. **Create the service.** In a Dokploy project, create a **Compose** service of type **Docker Compose**. Not Stack, which can't build images. In the **General** tab, under **Provider**, choose the repository and the branch `main`, with compose path `./docker-compose.yml`.
 
-4. **Set the upload password.** Make one with `openssl rand -hex 24`, and add it under **Environment**:
+4. **Set the upload password.** Make one with `openssl rand -hex 24`, and add it in the **Environment** tab, with **Create Environment File** on:
 
        UPLOAD_PASSWORD=the-long-random-password
 
    Sharing a song asks for it, and so does opening a room with a song that isn't public yet. Playing, finding songs and joining rooms don't. Give it to the people who may share songs. The server doesn't limit guesses, so don't use a short one.
 
-5. **Add the domain** under **Settings > Networking > Domains**: service `game`, your domain, container port `8080`, HTTPS on, certificate from Let's Encrypt.
+5. **Add the domain** in the **Domains** tab, with **Add Domain**: service `game`, your domain, container port `8080`, HTTPS on, certificate from Let's Encrypt.
 
 6. **Deploy.** The first build downloads Blood and compiles the game, so it takes longer than later ones. Compiling needs about 500 MB of free memory.
 
@@ -37,7 +39,7 @@ Set these under **Environment**, then redeploy.
 
 ## Back up the songs
 
-Shared songs and leaderboards are in the volume `songs`. Under **Settings > Volume backups**, add a daily backup of it. Dokploy sends it to S3 storage, which you set up once for your account. **Stop service during backup** is safer, but it closes all rooms, so pick a quiet hour.
+Shared songs and leaderboards are in the volume `songs`. In the **Volume Backups** tab, add a daily backup of it. Dokploy sends it to S3 storage, which you set up once for your account. **Stop service during backup** is safer, but it closes all rooms, so pick a quiet hour.
 
 ## Update
 
