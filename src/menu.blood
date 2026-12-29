@@ -29,6 +29,10 @@ const HELP: u32 = 6
 const DETAILS: u32 = 7
 const EDIT: u32 = 8
 const EXPORT: u32 = 9
+const FOOT: u32 = 22
+const MARK: u32 = 0xDC213C
+// The same as in package.blood; build.sh checks.
+const VERSION: str = "0.1.0"
 const SHARE: u32 = 44
 const ONLINE: u32 = 45
 const UNSHARE: u32 = 46
@@ -477,11 +481,35 @@ pub fn Menu.show(mut m: Menu, mut p: bloody.draw.Pen, v: bloody.draw.View, c: bl
     y += 44.0
     if m.open { y = m.show_options(mut p, f, y + 6.0) }
 
-    m.slack = std.f32.max(0.0, y + 32.0 + m.scroll - v.h)
+    // At the very bottom, or after everything if that is further down.
+    let foot = std.f32.max(y + 12.0, v.h - 40.0 - m.scroll)
+    let version = "Version $VERSION"
+    p.label(version, f.x, foot + 10.0, 15.0, DIM, .Regular, .Left, 0.0)
+    // "Made with", and the mark of the Blood language.
+    let mark = f.x + f.w - m.measure("BLOOD", 19.0, true)
+    p.label("BLOOD", mark, foot + 10.0, 19.0, MARK, .Bold, .Left, 0.0)
+    drop_of(mut p, mark - 10.0, foot + 9.0, 17.0)
+    p.label("Made with", mark - 22.0, foot + 10.0, 15.0, DIM, .Regular, .Right, 0.0)
+    m.offer(f, Control { id: FOOT, role: "text", label: "$version. Made with Blood.", x: f.x, y: foot, w: f.w, h: 20.0 })
+
+    m.slack = std.f32.max(0.0, foot + 40.0 + m.scroll - v.h)
     thumb(mut p, wide - 7.0, head + 4.0, v.h - head - 8.0, m.scroll, m.slack)
     p.restore()
     if m.dropping { p.edge(7.0, head + 7.0, wide - 14.0, v.h - head - 14.0, 4.0, BILE, 6.0, 14.0) }
     m.finish_frame(f)
+}
+
+/// The droplet of the Blood language, `h` high around `x`, `y`.
+priv fn drop_of(mut p: bloody.draw.Pen, x: f32, y: f32, h: f32) {
+    let k = h / 48.0
+    let low = y + 7.0 * k
+    p.path()
+    p.from(x, low - 31.0 * k)
+    p.curve(x + 5.0 * k, low - 20.0 * k, x + 16.5 * k, low - 11.0 * k, x + 16.5 * k, low)
+    p.curve(x + 16.5 * k, low + 10.0 * k, x + 9.0 * k, low + 17.0 * k, x, low + 17.0 * k)
+    p.curve(x - 9.0 * k, low + 17.0 * k, x - 16.5 * k, low + 10.0 * k, x - 16.5 * k, low)
+    p.curve(x - 16.5 * k, low - 11.0 * k, x - 5.0 * k, low - 20.0 * k, x, low - 31.0 * k)
+    p.fill(MARK)
 }
 
 /// Bring the focused control into view.

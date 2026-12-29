@@ -95,3 +95,19 @@ test "focus scrolls a control into view" {
     redraw(mut m, 390.0, 800.0)
     assert m.rev == settled
 }
+
+test "the version stands at the bottom, or after everything on a low window" {
+    let tall = opened(1280.0, 1300.0)
+    assert named(tall, 22) == "Version 0.1.0. Made with Blood."
+    assert tall.slack == 0.0
+    for c in tall.controls { if c.id == 22 { assert c.y == 1260.0 } }
+    let low = opened(1280.0, 400.0)
+    assert low.slack > 0.0
+    low.scroll = low.slack
+    low.fresh = false
+    redraw(mut low, 1280.0, 400.0)
+    let last: f32 = 0.0
+    let foot: f32 = 0.0
+    for c in low.controls { if c.id == 22 { foot = c.y } else { last = std.f32.max(last, c.y + c.h) } }
+    assert foot >= last && foot + 20.0 <= 400.0
+}
