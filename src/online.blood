@@ -1,0 +1,380 @@
+namespace bloody.online
+
+// Playing with others: what the server says about the room, the box that shows
+// it, and the standings beside the neck. The rules of a room are the server's:
+// see server/src/rooms.blood, whose JSON these structs match.
+
+const INK: u32 = 0x170507
+const SLAB: u32 = 0x25090C
+const BONE: u32 = 0xF3E3C6
+const DIM: u32 = 0xCDA893
+const BILE: u32 = 0xF2C230
+
+const NAME: u32 = 52
+const CODE: u32 = 53
+const PASSWORD: u32 = 54
+const DUEL: u32 = 55
+const ALL: u32 = 56
+const JOIN: u32 = 57
+const READY: u32 = 58
+const START: u32 = 59
+const SHOWN: u32 = 48
+const TITLE: u32 = 70
+const LIST: u32 = 71
+const INVITE: u32 = 75
+const SWAP: u32 = 76
+const LEAVE: u32 = 77
+const BACK: u32 = 78
+const UNLOCK: u32 = 79
+
+// More for the page to do: see `bloody.menu.Menu.press`.
+const DO_QUIT: u32 = 0x80000
+const DO_DUEL: u32 = 0x130000
+const DO_ALL: u32 = 0x140000
+const DO_JOIN: u32 = 0x150000
+const DO_SEND: u32 = 0x160000
+const DO_INVITE: u32 = 0x170000
+const DO_LEAVE: u32 = 0x190000
+const DO_UNLOCK: u32 = 0x1B0000
+
+const PLAYING: u64 = 1
+const FINISHED: u64 = 2
+const DEAD: u64 = 3
+
+@derive(std.Json)
+pub struct Seen { name: str, host: bool, ready: bool, here: bool, state: u64, score: u64, streak: u64, percent: u64, blood: u64, you: bool, wins: u64 }
+
+@derive(std.Json)
+pub struct Room { code: str = "", seat: str = "", duel: bool = false, host: bool = false, song: str = "", title: str = "", artist: str = "", level: u64 = 1, round: u64 = 0, playing: bool = false, starts_in: u64 = 0, struck: u64 = 0, players: Vec<Seen> = [] }
+
+@derive(std.Json)
+pub struct Say { seat: str, ready: bool, song: str, title: str, artist: str, level: u64, start: u64, round: u64, state: u64, score: u64, streak: u64, percent: u64, blood: u64, thrown: u64 }
+
+/// The song the host puts forward.
+@derive(std.Json)
+pub struct Offer { song: str = "", title: str = "", artist: str = "" }
+
+pub struct Net {
+    // There is a server to talk to.
+    server: bool = false
+    // Joined: `room` is what the server last said.
+    joined: bool = false
+    room: Room
+    offer: Offer
+    code: str
+    password: str
+    // What is going on, or going wrong.
+    note: str
+    ready: bool = false
+    start: u64 = 0
+    // The room's song is ready to play here.
+    loaded: bool = false
+    // The round being played, or the last one, and what it has brought so far.
+    round: u64 = 0
+    struck: u64 = 0
+    quit: bool = false
+    // The stage belongs to a round with others.
+    live: bool = false
+}
+
+pub fn Net.new() -> Net { Net { room: Room {}, offer: Offer {}, code: "", password: "", note: "" } }
+
+pub fn Net.leave(mut n: Net, note: str) {
+    n.joined = false
+    n.live = false
+    n.ready = false
+    n.loaded = false
+    n.start = 0
+    n.round = 0
+    n.room = Room {}
+    n.offer = Offer {}
+    n.note = note.clone()
+}
+
+/// Room codes are typed by hand: forgive case and spaces.
+pub fn code(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        let up: u32 = c
+        if up >= 97 && up <= 122 { up -= 32 }
+        if up >= 65 && up <= 90 && out.len() < 5 { out.push_scalar(up) }
+    }
+    out
+}
+
+/// News from the server. True when a new round begins.
+pub fn hear(mut g: bloody.round.Game, text: str) -> bool {
+    let given: Option<Room> = try std.json.decode<Room>(text)
+    let begins = false
+    if given is .Some(room) {
+        if !g.menu.net.joined { g.menu.net.round = room.round }
+        begins = room.playing && room.round > g.menu.net.round
+        // Lightning from the other side.
+        if g.live && g.menu.net.live && room.round == g.menu.net.round && room.struck > g.menu.net.struck {
+            let hits = room.struck - g.menu.net.struck
+            g.menu.net.struck = room.struck
+            g.events = g.events | g.round.wound(hits)
+        }
+        // A duel is over for both once one bleeds out or leaves.
+        if g.live && g.menu.net.live && room.duel && !room.playing && room.round == g.menu.net.round && !g.round.over {
+            g.round.over = true
+            g.events = g.events | 8
+        }
+        if room.playing || room.round >= g.menu.net.start { g.menu.net.start = 0 }
+        if g.menu.net.note == LOST { g.menu.net.note = "" }
+        if room.song != g.menu.net.room.song || room.level != g.menu.net.room.level { g.menu.net.ready = false }
+        g.menu.net.joined = true
+        g.menu.net.room = room.clone_of()
+        g.menu.fresh = false
+    }
+    begins
+}
+
+const LOST: str = "Connection lost. Trying again…"
+
+priv fn Room.clone_of(r: Room) -> Room {
+    let players: Vec<Seen> = []
+    for p in r.players { players.push(Seen { name: p.name.clone(), ..p }) }
+    Room { code: r.code.clone(), seat: r.seat.clone(), duel: r.duel, host: r.host, song: r.song.clone(), title: r.title.clone(), artist: r.artist.clone(), level: r.level, round: r.round, playing: r.playing, starts_in: r.starts_in, struck: r.struck, players: players }
+}
+
+/// The room's round starts here.
+pub fn Net.begin(mut n: Net) {
+    n.round = n.room.round
+    n.struck = 0
+    n.quit = false
+    n.live = true
+    n.ready = false
+}
+
+/// What to tell the server now.
+pub fn say(g: bloody.round.Game) -> str {
+    let n = g.menu.net
+    let r = g.round
+    let mine = n.live && n.round == n.room.round
+    // Someone who came back too late sits the round out.
+    let state: u64 = if !mine { if n.room.playing && n.round == n.room.round { DEAD } else { 0 } } else if n.quit || r.dead { DEAD } else if r.over { FINISHED } else { PLAYING }
+    std.json.encode(Say {
+        seat: n.room.seat.clone(), ready: n.ready && n.loaded && g.screen == 6,
+        song: n.offer.song.clone(), title: n.offer.title.clone(), artist: n.offer.artist.clone(), level: g.menu.set.level,
+        start: if n.loaded { n.start } else { 0 }, round: n.round, state: state,
+        score: if mine { r.score.round().to_u64() } else { 0 }, streak: if mine { r.streak } else { 0 }, percent: if mine { r.percent() } else { 0 },
+        blood: if mine { (r.blood * 100.0).to_u64() } else { 0 }, thrown: if mine { r.feats } else { 0 },
+    })
+}
+
+/// Everyone but the host is ready, and there is someone.
+priv fn Net.all_set(n: Net) -> bool {
+    if n.room.players.len() < 2 || n.room.song.is_empty() { return false }
+    for p in n.room.players { if !p.host && (!p.ready || !p.here) { return false } }
+    true
+}
+
+pub fn press(mut m: bloody.menu.Menu, id: u32) -> u32 {
+    m.net.note = ""
+    match id {
+        55 => DO_DUEL,
+        56 => DO_ALL,
+        57 => {
+            if m.net.code.len() == 5 { return DO_JOIN }
+            m.net.note = "A room code has five letters."
+            0
+        }
+        58 => {
+            m.net.ready = !m.net.ready
+            DO_SEND
+        }
+        59 => {
+            m.net.start = m.net.room.round + 1
+            DO_SEND
+        }
+        75 => DO_INVITE,
+        77 => DO_LEAVE,
+        79 => DO_UNLOCK,
+        _ => DO_QUIT,
+    }
+}
+
+/// The order to list players in: best first.
+pub fn ranked(players: [Seen]) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..players.len() {
+        let at = order.len()
+        while at > 0 && ahead(players[i], players[order[at - 1]]) { at -= 1 }
+        order.push(i)
+        for k in 0..order.len() - 1 - at { order[order.len() - 1 - k] = order[order.len() - 2 - k] }
+        order[at] = i
+    }
+    order
+}
+
+priv fn ahead(a: Seen, b: Seen) -> bool { if (a.state == DEAD) != (b.state == DEAD) { b.state == DEAD } else { a.score > b.score } }
+
+/// How the round went for the player, for the results.
+pub fn outcome(n: Net) -> str {
+    if n.room.playing { return "The others are still playing" }
+    let order = ranked(n.room.players)
+    if order.len() < 2 { return "Everyone else has left" }
+    let place: u64 = 0
+    for i in 0..order.len() { if n.room.players[order[i]].you { place = i } }
+    let me = n.room.players[order[place]]
+    for i in order { if !n.room.players[i].you && !ahead(me, n.room.players[i]) && !ahead(n.room.players[i], me) { return "A tie" } }
+    if place == 0 { return if n.room.duel { "You won the duel" } else { "You won the round" } }
+    if n.room.duel { return "${n.room.players[order[0]].name} won the duel" }
+    "You came ${place + 1}${if place == 1 { "nd" } else if place == 2 { "rd" } else { "th" }} of ${order.len()}"
+}
+
+// ---------- the box ----------
+
+pub fn show(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.View, screen: u32) {
+    if screen == 7 { unlock(mut p, mut m, v) } else if m.net.joined { inside(mut p, mut m, v) } else { outside(mut p, mut m, v) }
+}
+
+/// A note in yellow. Returns the height below it.
+priv fn remark(mut p: bloody.draw.Pen, m: bloody.menu.Menu, f: bloody.menu.Frame, y: f32) -> f32 {
+    if m.net.note.is_empty() { return y }
+    let at = y
+    for line in m.wrap(m.net.note, 18.0, f.w) {
+        p.label(line, f.x, at + 12.0, 18.0, BILE, .Regular, .Left, 0.0)
+        at += 25.0
+    }
+    at + 8.0
+}
+
+priv fn remark_height(m: bloody.menu.Menu, v: bloody.draw.View) -> f32 {
+    if m.net.note.is_empty() { 0.0 } else { m.wrap(m.net.note, 18.0, std.f32.min(420.0, v.w * 0.92) - 56.0).len().to_f32() * 25.0 + 8.0 }
+}
+
+priv fn heading(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, f: bloody.menu.Frame, y: f32, text: str) -> f32 {
+    p.label(text, f.x + f.w / 2.0, y + 20.0, 38.0, BONE, .Gothic, .Centre, f.w)
+    m.offer(f, bloody.menu.Control { id: TITLE, role: "heading", label: text.clone(), x: f.x, y: y, w: f.w, h: 40.0 })
+    y + 54.0
+}
+
+priv fn outside(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.View) {
+    let tall = 522.0 + remark_height(m, v)
+    let (f, from) = bloody.boxes.open(mut p, mut m, v, tall)
+    let y = heading(mut p, mut m, f, from, "Play with others")
+    y = remark(mut p, m, f, y)
+    let name = m.set.name.clone()
+    let code = m.net.code.clone()
+    y = bloody.boxes.field(mut p, mut m, f, y, NAME, "Your name", name) + 4.0
+    y = bloody.boxes.button(mut p, mut m, f, y, DUEL, "Open a duel", true)
+    y = bloody.boxes.button(mut p, mut m, f, y, ALL, "Open a free-for-all", false) + 12.0
+    y = bloody.boxes.field(mut p, mut m, f, y, CODE, "Or join with a room code", code)
+    y = bloody.boxes.button(mut p, mut m, f, y, JOIN, "Join", false) + 6.0
+    bloody.boxes.button(mut p, mut m, f, y, BACK, "Back to setlist", false)
+    p.restore()
+    m.say = m.net.note.clone()
+}
+
+priv fn inside(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.View) {
+    let count = m.net.room.players.len()
+    let host = m.net.room.host
+    let intro = if m.net.room.duel { "Two players. Each zig or zag you finish strikes the other with lightning. Bleed out and you lose." } else { "Up to eight players. The best score wins." }
+    let wide = std.f32.min(420.0, v.w * 0.92) - 56.0
+    let lines = m.wrap(intro, 18.0, wide)
+    let tall = 56.0 + 54.0 + 40.0 + remark_height(m, v) + lines.len().to_f32() * 25.0 + 12.0 + 64.0 + count.to_f32() * 40.0 + 10.0 + 66.0 + 56.0 * (if host { 3.0 } else { 2.0 })
+    let (f, from) = bloody.boxes.open(mut p, mut m, v, tall)
+    let y = heading(mut p, mut m, f, from, if m.net.room.duel { "Duel" } else { "Free-for-all" })
+    p.label("Room code", f.x, y + 14.0, 18.0, DIM, .Regular, .Left, 0.0)
+    p.label(m.net.room.code, f.x + f.w, y + 14.0, 28.0, BILE, .Bold, .Right, 0.0)
+    m.offer(f, bloody.menu.Control { id: SHOWN, role: "text", label: "Room code ${m.net.room.code}", x: f.x, y: y, w: f.w, h: 28.0 })
+    y += 40.0
+    y = remark(mut p, m, f, y)
+    for line in lines {
+        p.label(line, f.x, y + 12.0, 18.0, DIM, .Regular, .Left, 0.0)
+        y += 25.0
+    }
+    y += 12.0
+    let names: Vec<str> = ["Easy", "Medium", "Hard", "Expert"]
+    let song = if m.net.room.song.is_empty() { if host { "Getting the song ready…" } else { "The host is choosing a song" } } else { m.net.room.title.clone() }
+    let under = if m.net.room.song.is_empty() { "" } else { "${names[m.net.room.level]}${if m.net.room.artist.is_empty() { "" } else { ", ${m.net.room.artist}" }}${if m.net.loaded { "" } else { ". Loading…" }}" }
+    p.label(song, f.x, y + 12.0, 20.0, BONE, .Bold, .Left, f.w)
+    p.label(under, f.x, y + 37.0, 18.0, DIM, .Regular, .Left, f.w)
+    y += 64.0
+    let spoken = "$song, $under. "
+    let top = y
+    let played = m.net.room.round > 0
+    let place: u64 = 0
+    for i in ranked(m.net.room.players) {
+        place += 1
+        let who = m.net.room.players[i]
+        let how = if !who.here { "away" } else if m.net.room.playing { if who.state == DEAD { "bled out" } else if who.state == FINISHED { "finished" } else { "playing" } } else if who.host { "host" } else if who.ready { "ready" } else { "not ready" }
+        let score = if played && who.state != 0 { bloody.boxes.commas(who.score) } else { "" }
+        let wins = if who.wins > 0 { "${who.wins} won" } else { "" }
+        p.slab(f.x, y, f.w, 36.0, 6.0, SLAB)
+        if who.you { p.edge(f.x + 1.0, y + 1.0, f.w - 2.0, 34.0, 5.0, BONE, 2.0, 0.0) }
+        p.label(who.name, f.x + 12.0, y + 18.0, 18.0, BONE, .Bold, .Left, f.w * 0.34)
+        p.label(how, f.x + f.w * 0.4, y + 18.0, 17.0, if who.ready && !m.net.room.playing { BILE } else { DIM }, .Regular, .Left, f.w * 0.2)
+        p.label(wins, f.x + f.w * 0.73, y + 18.0, 17.0, DIM, .Regular, .Right, 0.0)
+        p.label(score, f.x + f.w - 12.0, y + 18.0, 18.0, BONE, .Bold, .Right, 0.0)
+        spoken.push("${if played { "$place. " } else { "" }}${who.name}, $how${if score.is_empty() { "" } else { ", $score points" }}${if wins.is_empty() { "" } else { ", $wins" }}. ")
+        y += 40.0
+    }
+    m.offer(f, bloody.menu.Control { id: LIST, role: "text", label: spoken, x: f.x, y: top, w: f.w, h: y - top })
+    y += 10.0
+    let go = m.net.all_set() && m.net.loaded
+    if m.net.room.playing { y = idle(mut p, f, y, "Round in progress") }
+    else if host {
+        if go { y = bloody.boxes.button(mut p, mut m, f, y, START, "Start", true) } else { y = idle(mut p, f, y, if count < 2 { "Waiting for players" } else if m.net.loaded { "Waiting for everyone" } else { "Loading the song" }) }
+    } else if m.net.loaded {
+        let label = if m.net.ready { "Not ready after all" } else { "Ready" }
+        let main = !m.net.ready
+        y = bloody.boxes.button(mut p, mut m, f, y, READY, label, main)
+        if !main { y += 10.0 }
+    } else { y = idle(mut p, f, y, "Loading the song") }
+    y = bloody.boxes.button(mut p, mut m, f, y, INVITE, "Copy invite link", false)
+    if host { y = bloody.boxes.button(mut p, mut m, f, y, SWAP, "Choose another song", false) }
+    bloody.boxes.button(mut p, mut m, f, y, LEAVE, "Leave", false)
+    p.restore()
+    m.say = "${m.net.note} ${if !m.net.room.playing && go && host { "Everyone is ready." } else { "" }}"
+}
+
+/// A button's place, while there is nothing to press.
+priv fn idle(mut p: bloody.draw.Pen, f: bloody.menu.Frame, y: f32, text: str) -> f32 {
+    p.slab(f.x, y, f.w, 56.0, 6.0, SLAB)
+    p.label(text, f.x + f.w / 2.0, y + 28.0, 20.0, DIM, .Bold, .Centre, f.w - 16.0)
+    y + 66.0
+}
+
+/// Some servers ask for a password before they take a song.
+priv fn unlock(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.View) {
+    let tall = 306.0 + remark_height(m, v)
+    let (f, from) = bloody.boxes.open(mut p, mut m, v, tall)
+    let y = heading(mut p, mut m, f, from, "Upload password")
+    y = remark(mut p, m, f, y)
+    let typed = m.net.password.clone()
+    y = bloody.boxes.field(mut p, mut m, f, y, PASSWORD, "This server asks for it to share songs", typed) + 4.0
+    y = bloody.boxes.button(mut p, mut m, f, y, UNLOCK, "Continue", true)
+    bloody.boxes.button(mut p, mut m, f, y, BACK, "Cancel", false)
+    p.restore()
+    m.say = m.net.note.clone()
+}
+
+// ---------- beside the neck ----------
+
+/// Everyone's score, best first, under the player's own.
+pub fn standings(mut p: bloody.draw.Pen, m: bloody.menu.Menu, r: bloody.round.Round, v: bloody.draw.View, at: bloody.boxes.Spots, top: f32) {
+    if !m.net.live { return }
+    let k = at.k
+    let row = 34.0 * k
+    let order = ranked(m.net.room.players)
+    let rows = if at.beside { order.len() } else { std.num.min(order.len(), 3) }
+    let w = std.f32.min(210.0 * k, if at.beside { 400.0 } else { v.w * 0.42 })
+    // The neck widens downwards, so clear it at the lowest row.
+    let x = if at.beside { std.f32.max(8.0, v.cx - bloody.draw.neck_edge(v, top + row * rows.to_f32()) - 18.0 * k - w) } else { at.score }
+    for i in 0..rows {
+        let who = m.net.room.players[order[i]]
+        let y = top + row * i.to_f32()
+        let out = who.state == DEAD || !who.here
+        let score = if who.you { r.score.round().to_u64() } else { who.score }
+        let blood = if who.you { r.blood } else { who.blood.to_f32() / 100.0 }
+        p.alpha(if out { 0.55 } else { 0.92 })
+        p.slab(x, y, w, row - 4.0 * k, 5.0 * k, INK)
+        p.alpha(1.0)
+        p.rect(x + 8.0 * k, y + 24.0 * k, (w - 16.0 * k) * std.f32.clamp(blood, 0.0, 1.0), 3.0 * k, if out { 0x5B3A35 } else { 0xFF4A4A })
+        p.label(who.name, x + 8.0 * k, y + 13.0 * k, 17.0 * k, if who.you { BILE } else if out { DIM } else { BONE }, .Bold, .Left, w * 0.5)
+        p.label(bloody.boxes.commas(score), x + w - 8.0 * k, y + 13.0 * k, 17.0 * k, if out { DIM } else { BONE }, .Bold, .Right, 0.0)
+    }
+}

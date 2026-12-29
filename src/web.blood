@@ -62,9 +62,12 @@ pub fn layout(h: u64, screen: u32, w: f32, height: f32) {
 pub fn start(h: u64) {
     std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
         g.rules.strum = g.menu.strums()
-        g.rules.nofail = g.menu.set.nofail
         g.rules.speed = g.menu.set.speed
-        g.round = bloody.round.start(g.chart, g.menu.set.level, g.menu.set.auto)
+        // With others, everyone plays the same level under the same rules.
+        let live = g.menu.net.live
+        let level = if live { g.menu.net.room.level } else { g.menu.set.level }
+        g.rules.nofail = g.menu.set.nofail && !live
+        g.round = bloody.round.start(g.chart, level, g.menu.set.auto && !live)
         g.live = true
         g.sparks.clear()
         g.beat = 0
@@ -210,7 +213,9 @@ pub fn menu_letters(h: u64, widths: [f32]) {
 /// 1 pick files, 2 play, 3 save the settings, 4 choose a song, 5 remove one,
 /// 6 pause, 7 resume, 8 quit to the menu, 9 rage, 10 change title and artist,
 /// 11 edit notes, 12 export, 13 listen or stop in the editor, 14 carve the notes
-/// afresh, 15 keep the title and artist.
+/// afresh, 15 keep the title and artist, 16 share the song, 17 the room, 18 stop
+/// sharing, 19 open a duel, 20 a free-for-all, 21 join, 22 send news now, 23 copy
+/// the invite, 25 leave, 27 go on with the password, 28 use the song in the room.
 @export("bg_use")
 pub fn use_control(h: u64, id: u32) -> u32 { std.hot.with_box_mut(h) { mut g: bloody.round.Game => bloody.boxes.press(mut g, id) } }
 
@@ -280,7 +285,14 @@ pub fn details(h: u64, text: [u8]) {
 pub fn field(h: u64, id: u32, text: [u8]) {
     let words = std.text.from_utf8_lossy(text)
     std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
-        if id == bloody.details.NAME { g.menu.details.name = words.clone() } else if id == bloody.details.ARTIST { g.menu.details.artist = words.clone() }
+        match id {
+            52 => g.menu.set.name = words.clone(),
+            53 => g.menu.net.code = bloody.online.code(words),
+            54 => g.menu.net.password = words.clone(),
+            72 => g.menu.details.name = words.clone(),
+            73 => g.menu.details.artist = words.clone(),
+            _ => (),
+        }
         g.menu.fresh = false
     }
 }
@@ -448,3 +460,81 @@ pub fn inflate(bytes: [u8], mut out: [u8]) -> bool {
     for i in 0..all.len() { out[i] = all[i] }
     true
 }
+
+// ---------- playing with others ----------
+
+/// A server answered.
+@export("bg_net_server")
+pub fn net_server(h: u64) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        g.menu.net.server = true
+        g.menu.fresh = false
+    }
+}
+
+/// The server's answer about the room. True when a new round begins.
+@export("bg_net_hear")
+pub fn net_hear(h: u64, text: [u8]) -> bool {
+    let words = std.text.from_utf8_lossy(text)
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game => bloody.online.hear(mut g, words) }
+}
+
+/// What to send it.
+@export("bg_net_say")
+pub fn net_say(h: u64, mut out: [u8]) -> u32 {
+    let words: str = std.hot.with_box(h) { g: bloody.round.Game => bloody.online.say(g) }
+    write(words, mut out)
+}
+
+/// The host puts a song forward: JSON {"song","title","artist"}.
+@export("bg_net_offer")
+pub fn net_offer(h: u64, text: [u8]) {
+    let words = std.text.from_utf8_lossy(text)
+    let given: Option<bloody.online.Offer> = try std.json.decode<bloody.online.Offer>(words)
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        if given is .Some(o) { g.menu.net.offer = bloody.online.Offer { song: o.song.clone(), title: o.title.clone(), artist: o.artist.clone() } }
+    }
+}
+
+/// Whether the room's song is ready to play here.
+@export("bg_net_loaded")
+pub fn net_loaded(h: u64, on: bool) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        if g.menu.net.loaded != on { g.menu.fresh = false }
+        g.menu.net.loaded = on
+    }
+}
+
+/// Something to tell the player in the room's box.
+@export("bg_net_note")
+pub fn net_note(h: u64, text: [u8]) {
+    let words = std.text.from_utf8_lossy(text)
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        g.menu.net.note = words.clone()
+        g.menu.fresh = false
+    }
+}
+
+/// Out of the room, with a word about why.
+@export("bg_net_leave")
+pub fn net_leave(h: u64, text: [u8]) {
+    let words = std.text.from_utf8_lossy(text)
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        g.menu.net.leave(words)
+        g.menu.fresh = false
+    }
+}
+
+/// Before `bg_start`: whether the round is the room's.
+@export("bg_net_begin")
+pub fn net_begin(h: u64, on: bool) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game => if on { g.menu.net.begin() } else { g.menu.net.live = false } }
+}
+
+/// Give up the room's round.
+@export("bg_net_quit")
+pub fn net_quit(h: u64) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.net.quit = true } }
+
+/// Whether numbers from elsewhere are a chart that `bg_load` can take.
+@export("bg_chart_ok")
+pub fn chart_ok(chart: [f32]) -> bool { bloody.chart.sound(chart) }

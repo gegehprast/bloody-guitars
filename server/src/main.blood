@@ -1,0 +1,140 @@
+namespace bloody_server
+
+// Serves the game, shared songs and rooms. Settings come from the environment:
+// see the README. HTTPS is left to a proxy in front.
+
+const HOME: u32 = 1
+const FILE: u32 = 2
+const HELLO: u32 = 3
+const SHARE: u32 = 4
+const SONG: u32 = 5
+const UNSHARE: u32 = 6
+const OPEN: u32 = 7
+const ROOM: u32 = 8
+
+const MB: u64 = 1048576
+
+/// The only files the server gives out, so that no path can lead elsewhere.
+priv fn kind_of(name: str) -> str {
+    match name {
+        "index.html" => "text/html; charset=utf-8",
+        "style.css" => "text/css; charset=utf-8",
+        "host.js" | "bloody.wasm.js" => "text/javascript; charset=utf-8",
+        _ => "",
+    }
+}
+
+@derive(std.Json)
+struct Shared { id: str, key: str }
+
+@derive(std.Json)
+struct Hello { ok: bool, locked: bool, most: u64 }
+
+pub struct Setup { web: str, password: str, song_mb: u64 }
+
+priv fn json(status: u16, move text: str) -> http.Response { http.Response.text(status, text).with_content_type("application/json").with_header("Cache-Control", "no-store") }
+
+priv fn wrong(status: u16, why: str) -> http.Response { json(status, "{\"error\":${std.json.encode(why.clone())}}") }
+
+layer Site(setup: view Setup, move shelf: bloody_server.songs.Shelf): http.App needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let shelf_box: std.sync.Shared<std.sync.Mutex<bloody_server.songs.Shelf>> = std.sync.Shared.new_mutex(shelf)
+    let rooms: std.sync.Shared<std.sync.Mutex<bloody_server.rooms.Rooms>> = std.sync.Shared.new_mutex(bloody_server.rooms.Rooms.new())
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Get, "/", HOME, .Discard)?
+        b.add_with_plan(.Get, "/{file}", FILE, .Discard)?
+        b.add_with_plan(.Get, "/api/hello", HELLO, .Discard)?
+        b.add_with_plan(.Post, "/api/songs", SHARE, .Buffer { max_bytes: .Some(setup.song_mb * MB) })?
+        b.add_with_plan(.Get, "/api/songs/{id}", SONG, .Discard)?
+        b.add_with_plan(.Delete, "/api/songs/{id}", UNSHARE, .Discard)?
+        b.add_with_plan(.Post, "/api/rooms", OPEN, .Buffer { max_bytes: .Some(4096) })?
+        b.add_with_plan(.Post, "/api/rooms/{code}", ROOM, .Buffer { max_bytes: .Some(4096) })?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        let first = req.param(0) ?? ""
+        match req.route_id {
+            1 => send_file(setup.web, "index.html", req.header("If-None-Match") ?? ""),
+            2 => send_file(setup.web, first, req.header("If-None-Match") ?? ""),
+            3 => json(200, std.json.encode(Hello { ok: true, locked: !setup.password.is_empty(), most: setup.song_mb })),
+            4 => {
+                // In hexadecimal, since headers can't carry every letter.
+                let given = req.header("X-Password") ?? ""
+                if !setup.password.is_empty() && !std.crypto.ct_eq(std.bytes.of_str(given), std.bytes.of_str(bloody_server.songs.hex(std.bytes.of_str(setup.password)))) { return wrong(403, "password") }
+                if !bloody_server.songs.looks_right(req.body_bytes()) { return wrong(400, "not a song") }
+                std.sync.Shared.with_mutex(shelf_box, { mut s =>
+                    try {
+                        match s.keep(req.body_bytes())? {
+                            .New { id, key } => json(201, std.json.encode(Shared { id: id, key: key })),
+                            .Known { id } => json(200, std.json.encode(Shared { id: id, key: "" })),
+                            .Full => wrong(507, "full"),
+                        }
+                    } catch { _ => wrong(500, "storage") }
+                })
+            }
+            5 => std.sync.Shared.with_mutex(shelf_box, { mut s =>
+                // Named by its content, so it never changes. It may be removed, though.
+                try { http.Response.bytes(200, s.read(first)?).with_header("Cache-Control", "private, max-age=3600") } catch { std.NotFound { .. } => wrong(404, "no such song"), _ => wrong(500, "storage") }
+            }),
+            6 => {
+                let key = req.header("X-Key") ?? ""
+                std.sync.Shared.with_mutex(shelf_box, { mut s =>
+                    try { if s.drop_song(first, key)? { json(200, "{}") } else { wrong(403, "key") } } catch { std.NotFound { .. } => wrong(404, "no such song"), _ => wrong(500, "storage") }
+                })
+            }
+            _ => {
+                let words = std.text.from_utf8_lossy(req.body_bytes())
+                let said: Option<bloody_server.rooms.Say> = try std.json.decode<bloody_server.rooms.Say>(words)
+                let chance: Option<Vec<u8>> = try std.sys.Random.bytes(21)
+                let now = std.sys.Clock.now() / 1000000
+                let opening = req.route_id == OPEN
+                if said is .Some(say) {
+                    if chance is .Some(r) {
+                        let seat = bloody_server.songs.hex(r[5..21])
+                        let answer = std.sync.Shared.with_mutex(rooms, { mut all => if opening { all.open(say, bloody_server.rooms.code_from(r), seat, now) } else { all.say(first, say, seat, now) } })
+                        return match answer {
+                            .Ok(a) => json(200, std.json.encode(a)),
+                            .Err(why) => match why { .NoRoom => wrong(404, "no room"), .Full => wrong(409, "full"), .Playing => wrong(409, "playing"), .Busy => wrong(503, "busy") },
+                        }
+                    }
+                    return wrong(500, "random")
+                }
+                wrong(400, "not understood")
+            }
+        }
+    }
+}
+
+/// A page file. The browser asks each time, but only gets it again if it changed.
+priv fn send_file(web: str, name: str, had: str) -> http.Response needs { std.sys.Fs } {
+    let kind = kind_of(name)
+    if kind.is_empty() { return http.Response.status(404) }
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read("$web/$name")
+    if bytes is .Some(b) {
+        let sum = std.crypto.sha256(b)
+        let tag = "\"${bloody_server.songs.hex(sum[0..8])}\""
+        if had.contains(tag) { return http.Response.empty(304).with_header("ETag", tag).with_header("Cache-Control", "no-cache") }
+        http.Response.bytes(200, b).with_header("ETag", tag).with_content_type(kind).with_header("Cache-Control", "no-cache").with_header("X-Content-Type-Options", "nosniff") } else { http.Response.status(404) }
+}
+
+priv fn number(name: str, other: u64) -> u64 needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(v) { std.num.parse_u64(v) ?? other } else { other }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host } {
+        let port = number("PORT", 8080)
+        let mb = std.num.clamp(number("MAX_SONG_MB", 40), 1, 200)
+        let setup = Setup { web: std.sys.Env.var("WEB_DIR") ?? "web", password: std.sys.Env.var("UPLOAD_PASSWORD") ?? "", song_mb: mb }
+        let shelf = bloody_server.songs.open(std.sys.Env.var("DATA_DIR") ?? "data", number("MAX_STORE_MB", 2000) * MB)?
+        let listener = http.listen_on(http.ANY_ADDR, port.to_u16())?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer signals.close() ?? ()
+        std.sys.Stdio.eprintln("Bloody Guitars on http://localhost:$port")
+        // Slow connections need minutes for a whole song.
+        let limits = http.Config { max_body: mb * MB, idle_ms: 300000, read_progress_ms: 30000, write_ms: 300000 }
+        provide { Site(setup, shelf) } { http.serve_on_signals(listener, signals, http.ServeOptions { config: limits }, { _ => .Continue })? }
+    }
+}

@@ -22,7 +22,7 @@ flowchart TD
     rules --> sound[JavaScript plays miss sounds]
 ```
 
-Songs never leave the device. There is no server.
+Songs stay on the device unless you share them. The game works without a server; an optional one adds sharing and playing with others: see [The server](#the-server).
 
 ## From song to notes
 
@@ -137,7 +137,20 @@ On each frame while you play, the page calls `bg_tick`, `bg_events` and `bg_fram
 
 ## What is saved
 
-Everything stays in the browser. Added songs go in IndexedDB. Settings and best scores go in local storage. Blood writes the settings as JSON and reads them back. Charts aren't saved unless you changed them: they are made again each time a song is chosen. Autoplay and failed rounds don't count as best scores.
+Everything stays in the browser, except songs you share. Added songs go in IndexedDB. Settings and best scores go in local storage. Blood writes the settings as JSON and reads them back. Charts aren't saved unless you changed them or got them from someone: they are made again each time a song is chosen. Autoplay and failed rounds don't count as best scores.
+
+## The server
+
+`server/` is a second Blood program. It gives out the game's files, keeps shared songs, and runs rooms. The page asks for `/api/hello` when it opens. Without an answer, it hides everything that needs the server.
+
+**Shared songs.** The page sends one file with the title, the notes and the audio. The server names it by a hash of its content, so sharing the same song twice keeps one copy. Whoever shared it first gets a secret key, and only that key can remove it. The page checks the notes it receives before using them.
+
+**Rooms.** Everyone plays on their own device with their own clock, so a slow connection never affects timing. About three times a second, each page sends its score, blood and finished chains, and the answer is the state of the whole room. To begin a round, the server tells everyone how long to wait.
+
+- In a **duel**, each finished zig, zag or zig-zag strikes the other player and costs them 7% blood. The round ends when someone bleeds out or leaves, or both finish.
+- In a **free-for-all**, up to eight play for the best score. Someone who bled out ranks below everyone who didn't.
+
+A player who is silent for 10 seconds no longer holds up the round, and after 90 seconds loses their seat. Rooms live in memory, so a restart closes them. The server believes the scores it is sent, so a determined cheat could fake one.
 
 ## Changing the game
 
@@ -151,6 +164,8 @@ Everything stays in the browser. Added songs go in IndexedDB. Settings and best 
 | The string lights | `string_light` in `src/draw.blood`, `Round.shimmer` in `src/round.blood` |
 | The built-in song | `src/band.blood` |
 | The menu | `src/menu.blood` |
+| The rules of a room | `server/src/rooms.blood` |
+| How much lightning hurts | `Round.wound` in `src/round.blood` |
 | The score display, pause box and results | `src/boxes.blood` |
 
 After changing Blood code:

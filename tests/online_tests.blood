@@ -1,0 +1,63 @@
+namespace bloody.online_tests
+
+priv fn room(round: u64, playing: bool, struck: u64, them: str) -> str { "{\"code\":\"ABCDE\",\"seat\":\"x\",\"duel\":true,\"host\":true,\"song\":\"demo\",\"title\":\"T\",\"artist\":\"\",\"level\":3,\"round\":$round,\"playing\":$playing,\"starts_in\":0,\"struck\":$struck,\"players\":[{\"name\":\"Me\",\"host\":true,\"ready\":false,\"here\":true,\"state\":2,\"score\":10,\"streak\":0,\"percent\":0,\"blood\":70,\"you\":true,\"wins\":0},$them]}" }
+const ALIVE: str = "{\"name\":\"B\",\"host\":false,\"ready\":true,\"here\":true,\"state\":1,\"score\":90,\"streak\":0,\"percent\":0,\"blood\":70,\"you\":false,\"wins\":0}"
+const BLED: str = "{\"name\":\"B\",\"host\":false,\"ready\":true,\"here\":true,\"state\":3,\"score\":90,\"streak\":0,\"percent\":0,\"blood\":0,\"you\":false,\"wins\":0}"
+
+priv fn joined() -> bloody.round.Game {
+    let g = bloody.round.Game.new()
+    g.chart = bloody.chart.Chart { length: 60.0, bpm: 120.0, shape: [], beats: [0.0, 0.5], levels: [[], [], [], [bloody.chart.Note { t: 50.0, lane: 0, dur: 0.0, phrase: -1 }]] }
+    bloody.online.hear(mut g, room(0, false, 0, ALIVE))
+    g
+}
+
+test "a round begins once, and lightning costs blood once" {
+    let g = joined()
+    assert bloody.online.hear(mut g, room(1, true, 0, ALIVE))
+    g.menu.net.begin()
+    g.round = bloody.round.start(g.chart, 3, false)
+    g.live = true
+    assert !bloody.online.hear(mut g, room(1, true, 1, ALIVE))
+    let after = g.round.blood
+    assert (after - 0.63).abs() < 0.001
+    bloody.online.hear(mut g, room(1, true, 1, ALIVE))
+    assert g.round.blood == after
+    bloody.online.hear(mut g, room(1, true, 11, ALIVE))
+    assert g.round.dead && g.events & 4 != 0
+    assert bloody.online.say(g).contains("\"state\":3")
+}
+
+test "the duel ends when the other bleeds out" {
+    let g = joined()
+    bloody.online.hear(mut g, room(1, true, 0, ALIVE))
+    g.menu.net.begin()
+    g.round = bloody.round.start(g.chart, 3, false)
+    g.live = true
+    bloody.online.hear(mut g, room(1, false, 0, BLED))
+    assert g.round.over && !g.round.dead && g.events & 8 != 0
+    assert bloody.online.outcome(g.menu.net) == "You won the duel"
+}
+
+test "coming back in the middle of a round sits it out" {
+    let g = bloody.round.Game.new()
+    assert !bloody.online.hear(mut g, room(4, true, 0, ALIVE))
+    assert bloody.online.say(g).contains("\"state\":3")
+}
+
+test "codes forgive case and spaces, and nonsense from the server is ignored" {
+    assert bloody.online.code(" ab-c dé e9f") == "ABCDE"
+    let g = joined()
+    assert !bloody.online.hear(mut g, "<html>") && g.menu.net.room.code == "ABCDE"
+}
+
+test "only sound charts are taken from strangers" {
+    let good = bloody.chart.Chart { length: 60.0, bpm: 120.0, shape: Vec.filled(80, 0.5), beats: [0.0, 0.5], levels: [[], [], [], [bloody.chart.Note { t: 5.0, lane: 4, dur: 0.0, phrase: -1 }]] }
+    let d = bloody.chart.pack(good)
+    assert bloody.chart.sound(d)
+    let at = d.len() - 3
+    d[at] = 5.0
+    assert !bloody.chart.sound(d)
+    d[at] = 4.0
+    d[6] = 2.0
+    assert !bloody.chart.sound(d) && !bloody.chart.sound([1.0, 2.0])
+}

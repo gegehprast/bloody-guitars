@@ -812,7 +812,7 @@ pub fn frame(mut p: Pen, mut g: bloody.round.Game, screen: u32, clock: f32, dt: 
         g.menu.show(mut p, v, g.chart, dt)
         return
     }
-    if screen == 4 {
+    if screen == 4 || screen > 5 {
         bloody.boxes.show(mut p, mut g, screen, dt)
         return
     }

@@ -1,0 +1,87 @@
+namespace bloody_server.songs
+
+// Shared songs, one file each, named by a hash of its content. The page makes
+// the file: a line of JSON about the song, its notes, then the audio.
+
+/// 32 hexadecimal digits, and so also a safe file name.
+pub fn is_id(s: str) -> bool {
+    if s.len() != 32 { return false }
+    for i in 0..32 {
+        let b = s.byte(i)
+        if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) { return false }
+    }
+    true
+}
+
+pub fn hex(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for b in bytes {
+        let v = b.to_u64()
+        out.push(digits[v / 16..v / 16 + 1])
+        out.push(digits[v % 16..v % 16 + 1])
+    }
+    out
+}
+
+/// What the page says about the song, checked before anything is kept.
+@derive(std.Json)
+struct About { v: u64, name: str, artist: str, ext: str, chart: u64 }
+
+/// Whether `body` is a song: "BLOODY1\n", a line of JSON, `chart` bytes, audio.
+pub fn looks_right(body: [u8]) -> bool {
+    let mark = "BLOODY1\n"
+    if body.len() < 64 { return false }
+    for i in 0..mark.len() { if body[i] != mark.byte(i) { return false } }
+    let end = mark.len()
+    while end < std.num.min(body.len(), 4096) && body[end] != 10 { end += 1 }
+    if end >= std.num.min(body.len(), 4096) { return false }
+    let words = std.text.from_utf8_lossy(body[mark.len()..end])
+    let about: Option<About> = try std.json.decode<About>(words)
+    let known: Vec<str> = ["mp3", "wav", "ogg", "flac", "m4a", "aac", "opus"]
+    if about is .Some(a) { a.v == 1 && !a.name.is_empty() && known.contains(a.ext) && a.chart % 4 == 0 && a.chart > 0 && a.chart < 40000000 && end + 1 + a.chart < body.len() } else { false }
+}
+
+pub struct Shelf { dir: str, most: u64, used: u64 }
+
+/// Open the folder, and add up what is in it.
+pub fn open(dir: str, most: u64) -> Shelf needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let used: u64 = 0
+    for f in std.sys.Fs.list(dir)? { if f.name.ends_with(".song") { used += std.sys.Fs.stat("$dir/${f.name}")?.len } }
+    Shelf { dir: dir.clone(), most: most, used: used }
+}
+
+/// What came of a share: a new song with the key to remove it, one that was
+/// here before, or none for want of room.
+pub enum Kept { New { id: str, key: str }, Known { id: str }, Full }
+
+pub fn Shelf.keep(mut s: Shelf, body: [u8]) -> Kept needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let sum = std.crypto.sha256(body)
+    let id = hex(sum[0..16])
+    if std.sys.Fs.exists("${s.dir}/$id.song")? { return .Known { id: id } }
+    if s.used + body.len() > s.most { return .Full }
+    let key = hex(std.sys.Random.bytes(16)?)
+    // Each is written whole or not at all, the key first.
+    std.sys.Fs.write_atomic("${s.dir}/$id.key", std.bytes.of_str(key))?
+    std.sys.Fs.write_atomic("${s.dir}/$id.song", body)?
+    s.used += body.len()
+    .New { id: id, key: key }
+}
+
+pub fn Shelf.read(s: Shelf, id: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, std.NotFound } {
+    if !is_id(id) || !std.sys.Fs.exists("${s.dir}/$id.song")? { fail std.NotFound {} }
+    std.sys.Fs.read("${s.dir}/$id.song")?
+}
+
+/// Remove a song for whoever holds its key. False if the key is wrong.
+pub fn Shelf.drop_song(mut s: Shelf, id: str, key: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.NotFound } {
+    if !is_id(id) || !std.sys.Fs.exists("${s.dir}/$id.song")? || !std.sys.Fs.exists("${s.dir}/$id.key")? { fail std.NotFound {} }
+    let real = std.sys.Fs.read("${s.dir}/$id.key")?
+    if !std.crypto.ct_eq(real, std.bytes.of_str(key)) { return false }
+    let size = std.sys.Fs.stat("${s.dir}/$id.song")?.len
+    std.sys.Fs.remove("${s.dir}/$id.song")?
+    std.sys.Fs.remove("${s.dir}/$id.key")?
+    s.used -= std.num.min(size, s.used)
+    true
+}

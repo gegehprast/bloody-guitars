@@ -76,6 +76,8 @@ pub struct Round {
     pending: Option<f32> = .None
     fret: f32 = 0.5
     missed_at: f32 = -9.0
+    // Chains finished: in a duel, each throws lightning.
+    feats: u64 = 0
     cheer_at: f32 = -9.0
     over: bool = false
     dead: bool = false
@@ -171,6 +173,7 @@ priv fn Round.link(mut r: Round, i: u64, t: f32) {
     if i > c.from && r.notes[i - 1].mark == .Hit { r.arcs.push(Arc { a: r.notes[i - 1].lane, b: r.notes[i].lane }) }
     for k in c.from..c.to + 1 { if r.notes[k].mark != .Hit { return } }
     r.chains[id].done = true
+    r.feats += 1
     r.finales.push(Finale { chain: id })
     r.say(match c.shape { .Zig => "Zig!", .Zag => "Zag!", .ZigZag => "Zig-zag!" }, VOLT, t)
     for k in c.from..c.to + 1 { r.bursts.push((r.notes[k].lane, 5, true)) }
@@ -236,6 +239,21 @@ priv fn Round.stumble(mut r: Round, t: f32, cost: f32, nofail: bool) -> u32 {
         }
     }
     events
+}
+
+/// Struck by lightning from the other side of a duel, `times` over. It costs
+/// blood, but not the streak.
+pub fn Round.wound(mut r: Round, times: u64) -> u32 {
+    if r.over { return 0 }
+    r.blood = std.f32.max(0.0, r.blood - 0.07 * std.num.min(times, 20).to_f32())
+    r.missed_at = r.now
+    r.say("Struck!", VOLT, r.now)
+    r.arcs.push(Arc { a: 0, b: 4 })
+    r.arcs.push(Arc { a: 4, b: 0 })
+    if r.blood > 0.0 { return DULL }
+    r.over = true
+    r.dead = true
+    DULL | DIED
 }
 
 priv fn Round.lose(mut r: Round, i: u64, t: f32, nofail: bool) -> u32 {

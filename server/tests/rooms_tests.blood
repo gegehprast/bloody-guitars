@@ -1,0 +1,127 @@
+namespace bloody_server.rooms_tests
+
+priv fn hi(name: str) -> bloody_server.rooms.Say { bloody_server.rooms.Say { name: name.clone() } }
+priv fn from(seat: str) -> bloody_server.rooms.Say { bloody_server.rooms.Say { seat: seat.clone() } }
+priv fn song(seat: str) -> bloody_server.rooms.Say { bloody_server.rooms.Say { song: "demo", title: "T", level: 2, ..from(seat) } }
+
+// A room with a host "h" and guests, all ready, whose round 1 began at 1000.
+priv fn playing(duel: bool, guests: [str]) -> bloody_server.rooms.Rooms {
+    let r = bloody_server.rooms.Rooms.new()
+    r.open(bloody_server.rooms.Say { duel: duel, ..song("") }, "ABCDE", "h", 0).ok()
+    for g in guests {
+        r.say("ABCDE", hi(g), g, 0).ok()
+        r.say("ABCDE", bloody_server.rooms.Say { ready: true, ..from(g) }, "", 500).ok()
+    }
+    r.say("ABCDE", bloody_server.rooms.Say { start: 1, ..song("h") }, "", 1000).ok()
+    r
+}
+
+priv fn look(mut r: bloody_server.rooms.Rooms, say: bloody_server.rooms.Say, now: u64) -> bloody_server.rooms.Answer {
+    match r.say("ABCDE", say, "", now) { .Ok(a) => a, .Err(_) => bloody_server.rooms.Answer { code: "", seat: "", duel: false, host: false, song: "", title: "", artist: "", level: 0, round: 99, playing: false, starts_in: 0, struck: 0, players: [] } }
+}
+
+priv fn going(seat: str, state: u64, score: u64, thrown: u64) -> bloody_server.rooms.Say { bloody_server.rooms.Say { round: 1, state: state, score: score, thrown: thrown, ..from(seat) } }
+
+test "a duel takes two and a free-for-all eight" {
+    let r = playing(true, ["a"])
+    assert r.say("ABCDE", hi("late"), "x", 1100).err() == .Some(.Full)
+    let all = bloody_server.rooms.Rooms.new()
+    all.open(song(""), "ABCDE", "h", 0).ok()
+    for i in 0..7 { assert all.say("ABCDE", hi("p"), "s$i", 0).is_ok() }
+    assert all.say("ABCDE", hi("p"), "s8", 0).err() == .Some(.Full)
+    assert all.say("WRONG", hi("p"), "s9", 0).err() == .Some(.NoRoom)
+}
+
+test "only the host starts, and only when everyone is ready" {
+    let r = bloody_server.rooms.Rooms.new()
+    r.open(song(""), "ABCDE", "h", 0).ok()
+    assert !look(mut r, bloody_server.rooms.Say { start: 1, ..song("h") }, 10).playing
+    r.say("ABCDE", hi("a"), "a", 10).ok()
+    assert !look(mut r, bloody_server.rooms.Say { start: 1, ..song("h") }, 20).playing
+    look(mut r, bloody_server.rooms.Say { ready: true, ..from("a") }, 30)
+    assert !look(mut r, bloody_server.rooms.Say { ready: true, start: 1, song: "other", ..from("a") }, 40).playing
+    let a = look(mut r, bloody_server.rooms.Say { start: 1, ..song("h") }, 50)
+    assert a.playing && a.round == 1 && a.starts_in == 1500 && a.song == "demo" && a.level == 2
+    assert look(mut r, bloody_server.rooms.Say { start: 1, ..song("h") }, 1000).round == 1
+    assert r.say("ABCDE", hi("b"), "b", 60).err() == .Some(.Playing)
+}
+
+test "a new song makes everyone get ready again" {
+    let r = bloody_server.rooms.Rooms.new()
+    r.open(song(""), "ABCDE", "h", 0).ok()
+    r.say("ABCDE", hi("a"), "a", 0).ok()
+    assert look(mut r, bloody_server.rooms.Say { ready: true, ..from("a") }, 1).players[1].ready
+    let next = song("h")
+    next.song = "0123"
+    assert !look(mut r, next, 2).players[1].ready
+}
+
+test "lightning strikes the other player, in a duel only" {
+    let duel = playing(true, ["a"])
+    look(mut duel, going("a", 1, 100, 2), 2000)
+    assert look(mut duel, going("h", 1, 100, 1), 2000).struck == 2
+    assert look(mut duel, going("a", 1, 100, 0), 2000).struck == 1
+    assert look(mut duel, going("h", 1, 100, 1), 2000).struck == 2
+    let all = playing(false, ["a"])
+    look(mut all, going("a", 1, 100, 2), 2000)
+    assert look(mut all, going("h", 1, 100, 0), 2000).struck == 0
+}
+
+test "bleeding out ends a duel and the other wins" {
+    let r = playing(true, ["a"])
+    look(mut r, going("h", 1, 5, 0), 2000)
+    let a = look(mut r, going("a", 3, 900, 0), 2000)
+    assert !a.playing && a.players[0].wins == 1 && a.players[1].wins == 0 && a.players[0].state == 2
+    assert a.players[1].score == 900
+    let b = look(mut r, going("h", 2, 70, 0), 2300)
+    assert b.players[0].score == 70 && b.players[0].wins == 1 && !b.playing
+}
+
+test "a free-for-all waits for all, then the best score wins" {
+    let r = playing(false, ["a", "b"])
+    look(mut r, going("a", 3, 999, 0), 2000)
+    look(mut r, going("h", 2, 400, 0), 2000)
+    assert look(mut r, going("b", 1, 300, 0), 2000).playing
+    let a = look(mut r, going("b", 2, 500, 0), 3000)
+    assert !a.playing && a.players[2].wins == 1 && a.players[1].wins == 0
+    // Late or old news changes nothing.
+    assert look(mut r, going("b", 2, 900, 0), 3100).players[2].score == 500
+}
+
+test "a tie is nobody's win" {
+    let r = playing(false, ["a"])
+    look(mut r, going("a", 2, 400, 0), 2000)
+    let a = look(mut r, going("h", 2, 400, 0), 2000)
+    assert !a.playing && a.players[0].wins == 0 && a.players[1].wins == 0
+}
+
+test "someone who drops out doesn't hold up the rest, and is let go" {
+    let r = playing(false, ["a"])
+    look(mut r, going("h", 2, 10, 0), 5000)
+    assert look(mut r, from("h"), 10000).playing
+    let a = look(mut r, from("h"), 12000)
+    assert !a.playing && a.players[1].state == 3 && !a.players[1].here && a.players[0].wins == 1
+    assert look(mut r, from("h"), 91000).players.len() == 1
+    r.sweep(200000)
+    assert r.count() == 0
+}
+
+test "the host leaving hands the room on" {
+    let r = playing(true, ["a"])
+    look(mut r, bloody_server.rooms.Say { leave: true, ..from("h") }, 2000)
+    let a = look(mut r, from("a"), 2100)
+    assert a.host && a.players.len() == 1 && !a.playing && a.players[0].wins == 1
+    look(mut r, bloody_server.rooms.Say { leave: true, ..from("a") }, 2200)
+    assert r.count() == 0
+}
+
+test "names are cut and cleaned, and seats stay secret" {
+    let r = bloody_server.rooms.Rooms.new()
+    r.open(hi("  Zo\u{eb}\n"), "ABCDE", "h", 0).ok()
+    r.say("ABCDE", hi("ééééééééééééééééééééééééééééé"), "a", 0).ok()
+    r.say("ABCDE", hi(""), "b", 0).ok()
+    let a = look(mut r, from("a"), 1)
+    assert a.players[0].name == "Zoë" && a.players[1].name.len() == 40 && a.players[2].name == "Player 3"
+    let text = std.json.encode(a.players)
+    assert !text.contains("seat") && a.players[1].you && !a.players[0].you
+}

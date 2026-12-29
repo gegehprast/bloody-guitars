@@ -1,0 +1,17 @@
+namespace bloody_server.songs_tests
+
+priv fn body(about: str) -> Vec<u8> {
+    let b = std.bytes.of_str("BLOODY1\n$about\n")
+    for i in 0..400 { b.push((i % 251).to_u8()) }
+    b
+}
+const GOOD: str = "{\"v\":1,\"name\":\"A\",\"artist\":\"\",\"ext\":\"mp3\",\"chart\":360}"
+
+test "only songs are taken" {
+    assert bloody_server.songs.looks_right(body(GOOD))
+    for bad in ["", "{}", "{\"v\":1,\"name\":\"A\",\"artist\":\"\",\"ext\":\"html\",\"chart\":360}", "{\"v\":1,\"name\":\"A\",\"artist\":\"\",\"ext\":\"mp3\",\"chart\":4000}", "{\"v\":1,\"name\":\"A\",\"artist\":\"\",\"ext\":\"mp3\",\"chart\":18446744073709551612}"] {
+        assert !bloody_server.songs.looks_right(body(bad))
+    }
+    assert !bloody_server.songs.looks_right(std.bytes.of_str("BLOODY1\n"))
+    assert !bloody_server.songs.is_id("../../../../../../etc/passwd0000") && bloody_server.songs.is_id("0123456789abcdef0123456789abcdef")
+}

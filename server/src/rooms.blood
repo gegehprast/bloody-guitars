@@ -1,0 +1,238 @@
+namespace bloody_server.rooms
+
+// Rooms where people play the same song together. Everyone plays on their own
+// clock and says how it is going a few times a second; the answer is the whole
+// room. Nothing here touches the network or the clock: times come in, in
+// milliseconds, so all of it can be tested.
+
+/// Silent for this long, a player no longer holds up the rest...
+const AWAY: u64 = 10000
+/// ...and after this long they are gone.
+const GONE: u64 = 90000
+/// From the host pressing Start to the count-in.
+const NOTICE: u64 = 1500
+/// The longest a round may take.
+const LONGEST: u64 = 1500000
+const MOST_ROOMS: u64 = 500
+
+// How a player stands: in the room, playing, finished, or bled out.
+const WAITING: u64 = 0
+const PLAYING: u64 = 1
+const FINISHED: u64 = 2
+const DEAD: u64 = 3
+
+/// What a player sends. Without a `seat`, it is a request to come in.
+@derive(std.Json)
+pub struct Say {
+    seat: str = ""
+    name: str = ""
+    duel: bool = false
+    leave: bool = false
+    ready: bool = false
+    // Only the host's count: the song, its level, and to begin round `start`.
+    song: str = ""
+    title: str = ""
+    artist: str = ""
+    level: u64 = 1
+    start: u64 = 0
+    // How round `round` is going.
+    round: u64 = 0
+    state: u64 = 0
+    score: u64 = 0
+    streak: u64 = 0
+    percent: u64 = 0
+    blood: u64 = 0
+    // Lightning thrown so far this round: finished chains.
+    thrown: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Seen { name: str, host: bool, ready: bool, here: bool, state: u64, score: u64, streak: u64, percent: u64, blood: u64, you: bool, wins: u64 }
+
+/// What a player gets back.
+@derive(std.Json)
+pub struct Answer { code: str, seat: str, duel: bool, host: bool, song: str, title: str, artist: str, level: u64, round: u64, playing: bool, starts_in: u64, struck: u64, players: Vec<Seen> }
+
+priv struct Player { seat: str, name: str, ready: bool = false, seen: u64, state: u64 = 0, score: u64 = 0, streak: u64 = 0, percent: u64 = 0, blood: u64 = 70, thrown: u64 = 0, wins: u64 = 0 }
+
+priv struct Room { code: str, duel: bool, song: str = "", title: str = "", artist: str = "", level: u64 = 1, round: u64 = 0, playing: bool = false, start_at: u64 = 0, players: Vec<Player> }
+
+pub struct Rooms { list: Vec<Room> }
+
+@derive(Eq, Show, Copy)
+pub enum Refusal { NoRoom, Full, Busy, Playing }
+
+pub fn Rooms.new() -> Rooms { Rooms { list: [] } }
+
+pub fn Rooms.count(r: Rooms) -> u64 { r.list.len() }
+
+/// One line, and at most `most` bytes.
+priv fn tidy(s: str, most: u64) -> str {
+    let out = ""
+    for c in s.chars() { out.push_scalar(if c < 32 || c == 127 { 32 } else { c }) }
+    out[0..out.floor_char_boundary(std.num.min(out.len(), most))].trim()
+}
+
+/// Letters that are hard to mix up when read out.
+pub fn code_from(bytes: [u8]) -> str {
+    let letters = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+    let out = ""
+    for i in 0..5 {
+        let k = bytes[i].to_u64() % letters.len()
+        out.push(letters[k..k + 1])
+    }
+    out
+}
+
+priv fn Rooms.find(r: Rooms, code: str) -> Option<u64> {
+    for i in 0..r.list.len() { if r.list[i].code == code { return .Some(i) } }
+    .None
+}
+
+/// Open a room. `code` and `seat` are chosen by chance by the caller.
+pub fn Rooms.open(mut r: Rooms, say: Say, code: str, seat: str, now: u64) -> Result<Answer, Refusal> {
+    r.sweep(now)
+    if r.list.len() >= MOST_ROOMS || r.find(code).is_some() { return .Err(.Busy) }
+    r.list.push(Room { code: code.clone(), duel: say.duel, players: [] })
+    r.sit(r.list.len() - 1, say, seat, now)
+    let i = r.list.len() - 1
+    r.list[i].describe(say)
+    .Ok(r.list[i].answer(seat, now))
+}
+
+priv fn Rooms.sit(mut r: Rooms, i: u64, say: Say, seat: str, now: u64) {
+    let name = tidy(say.name, 40)
+    if name.is_empty() { name = "Player ${r.list[i].players.len() + 1}" }
+    r.list[i].players.push(Player { seat: seat.clone(), name: name, seen: now })
+}
+
+/// Come into a room, or carry on in it.
+pub fn Rooms.say(mut r: Rooms, code: str, say: Say, seat: str, now: u64) -> Result<Answer, Refusal> {
+    r.sweep(now)
+    let at: u64 = 0
+    match r.find(code) {
+        .Some(i) => at = i,
+        .None => return .Err(.NoRoom),
+    }
+    if say.seat.is_empty() {
+        if r.list[at].players.len() >= (if r.list[at].duel { 2 } else { 8 }) { return .Err(.Full) }
+        if r.list[at].playing { return .Err(.Playing) }
+        r.sit(at, say, seat, now)
+        return .Ok(r.list[at].answer(seat, now))
+    }
+    let me = r.list[at].place(say.seat)
+    if me >= r.list[at].players.len() { return .Err(.NoRoom) }
+    if say.leave {
+        let answer = r.list[at].answer(say.seat, now)
+        let _ = try r.list[at].players.remove(me)
+        if r.list[at].players.is_empty() { let _ = try r.list.remove(at) } else { r.list[at].settle(now) }
+        return .Ok(answer)
+    }
+    r.list[at].hear(me, say, now)
+    .Ok(r.list[at].answer(say.seat, now))
+}
+
+priv fn Room.place(m: Room, seat: str) -> u64 {
+    for i in 0..m.players.len() { if std.crypto.ct_eq(std.bytes.of_str(m.players[i].seat), std.bytes.of_str(seat)) { return i } }
+    m.players.len()
+}
+
+/// The host names a song. A different one means everybody must get ready again.
+priv fn Room.describe(mut m: Room, say: Say) {
+    if say.song.is_empty() || say.song.len() > 64 || m.playing { return }
+    let level = std.num.min(say.level, 3)
+    if say.song != m.song || level != m.level { for p in mut m.players { p.ready = false } }
+    m.song = say.song.clone()
+    m.title = tidy(say.title, 120)
+    m.artist = tidy(say.artist, 120)
+    m.level = level
+}
+
+priv fn Room.hear(mut m: Room, me: u64, say: Say, now: u64) {
+    m.players[me].seen = now
+    if m.playing {
+        if say.round == m.round && say.state >= PLAYING && m.players[me].state < FINISHED {
+            m.players[me].state = std.num.min(say.state, DEAD)
+            m.players[me].score = std.num.min(say.score, 1000000000)
+            m.players[me].streak = std.num.min(say.streak, 1000000)
+            m.players[me].percent = std.num.min(say.percent, 100)
+            m.players[me].blood = std.num.min(say.blood, 100)
+            m.players[me].thrown = std.num.clamp(say.thrown, m.players[me].thrown, 100000)
+        }
+        m.settle(now)
+        return
+    }
+    // A duel can end between two reports: take the survivor's last score. The win is settled.
+    if m.duel && say.round == m.round && say.state == FINISHED && m.players[me].state == FINISHED { m.players[me].score = std.num.clamp(say.score, m.players[me].score, 1000000000) }
+    m.players[me].ready = say.ready
+    if me != 0 { return }
+    m.describe(say)
+    // The host is ready by asking to start. `start` names the next round, so a
+    // message sent twice can't start two.
+    if say.start == m.round + 1 && !m.song.is_empty() && m.players.len() > 1 {
+        for i in 1..m.players.len() { if !m.players[i].ready || m.away(i, now) { return } }
+        m.round += 1
+        m.playing = true
+        m.start_at = now + NOTICE
+        for p in mut m.players {
+            p.ready = false
+            p.state = PLAYING
+            p.score = 0
+            p.streak = 0
+            p.percent = 0
+            p.blood = 70
+            p.thrown = 0
+        }
+    }
+}
+
+priv fn Room.away(m: Room, i: u64, now: u64) -> bool { now > m.players[i].seen + AWAY }
+
+/// End the round once nobody is playing any more, and count the win.
+priv fn Room.settle(mut m: Room, now: u64) {
+    if !m.playing { return }
+    let late = now > m.start_at + LONGEST
+    // In a duel, bleeding out or leaving ends it for both.
+    let left: u64 = 0
+    let dead = false
+    for i in 0..m.players.len() {
+        if m.players[i].state == PLAYING && !m.away(i, now) { left += 1 }
+        if m.players[i].state == DEAD { dead = true }
+    }
+    if left > 0 && !late && !(m.duel && (dead || m.players.len() < 2)) { return }
+    m.playing = false
+    // Whoever dropped out didn't finish.
+    for i in 0..m.players.len() { if m.players[i].state == PLAYING { m.players[i].state = if m.duel && !m.away(i, now) { FINISHED } else { DEAD } } }
+    let best: u64 = 0
+    for i in 1..m.players.len() { if beats(m.players[i], m.players[best]) { best = i } }
+    let ties: u64 = 0
+    for p in m.players { if !beats(m.players[best], p) { ties += 1 } }
+    if ties == 1 || m.players.len() == 1 { m.players[best].wins += 1 }
+}
+
+/// The living beat the dead; then the score decides.
+priv fn beats(a: Player, b: Player) -> bool {
+    if (a.state == DEAD) != (b.state == DEAD) { return b.state == DEAD }
+    a.score > b.score
+}
+
+/// Forget players who are gone, and rooms without any.
+pub fn Rooms.sweep(mut r: Rooms, now: u64) {
+    for m in mut r.list {
+        m.players.retain { p => now <= p.seen + GONE }
+        if !m.players.is_empty() { m.settle(now) }
+    }
+    r.list.retain { m => !m.players.is_empty() }
+}
+
+priv fn Room.answer(m: Room, seat: str, now: u64) -> Answer {
+    let me = m.place(seat)
+    let struck: u64 = 0
+    let players: Vec<Seen> = []
+    for i in 0..m.players.len() {
+        let p = m.players[i]
+        if m.duel && i != me { struck += p.thrown }
+        players.push(Seen { name: p.name.clone(), host: i == 0, ready: p.ready, here: !m.away(i, now), state: p.state, score: p.score, streak: p.streak, percent: p.percent, blood: p.blood, you: i == me, wins: p.wins })
+    }
+    Answer { code: m.code.clone(), seat: seat.clone(), duel: m.duel, host: me == 0, song: m.song.clone(), title: m.title.clone(), artist: m.artist.clone(), level: m.level, round: m.round, playing: m.playing, starts_in: if m.playing && m.start_at > now { m.start_at - now } else { 0 }, struck: struck, players: players }
+}
