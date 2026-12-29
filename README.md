@@ -23,8 +23,9 @@ For a full explanation, see [How Bloody Guitars works](docs/how-it-works.md).
 - `src/round.blood`: judging, scoring, blood, rage and holds.
 - `src/draw.blood`: all artwork, and how the guitarist (`dance`) and the crowd (`fans`) move, recorded as a list of canvas operations.
 - `src/menu.blood`: the menu: settings, setlist, layout and artwork.
+- `src/boxes.blood`: the score display, pause box and results.
 - `src/web.blood`: the functions exported to the page.
 - `tests/`: one test file per module, run by `blood test`.
-- `web/host.js`: what a browser only gives JavaScript: files, audio output, input events, storage, the score and results boxes, and replaying the drawing list.
+- `web/host.js`: what a browser only gives JavaScript: files, audio output, input events, storage, invisible controls for the keyboard and screen readers, and replaying the drawing list.
 
 The drawing codes in `Pen` (`src/draw.blood`) and `replay` (`web/host.js`) must stay in step.

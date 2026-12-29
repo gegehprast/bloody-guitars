@@ -65,17 +65,19 @@ pub struct Settings {
     keys: Keys
 }
 
-/// A row of the setlist. `best` is the best percent on each level, or -1.
+/// A row of the setlist. `best` is the best percent on each level and `top` the
+/// best score, or -1.
 /// The house band's song is `fixed`: it can't be removed.
 @derive(std.Json)
-pub struct Song { name: str, artist: str, best: Vec<i64>, fixed: bool = false }
+pub struct Song { name: str, artist: str, best: Vec<i64>, top: Vec<f64> = [], fixed: bool = false }
 
 @derive(std.Json)
 pub struct Setlist { songs: Vec<Song>, at: u64 }
 
 /// Something the player can use, or read, and where it shows on the page.
+/// Tab passes over it if `skip`.
 @derive(std.Json)
-pub struct Control { id: u32, role: str, label: str, x: f32, y: f32, w: f32, h: f32, on: bool = false, off: bool = false, value: f32 = 0.0, low: f32 = 0.0, high: f32 = 0.0, step: f32 = 0.0 }
+pub struct Control { id: u32, role: str, label: str, x: f32, y: f32, w: f32, h: f32, on: bool = false, off: bool = false, skip: bool = false, value: f32 = 0.0, low: f32 = 0.0, high: f32 = 0.0, step: f32 = 0.0 }
 
 @derive(std.Json)
 struct Sheet { say: str, items: Vec<Control> }
@@ -101,7 +103,13 @@ pub struct Menu {
     list_end: f32 = 0.0
     fling: f32 = 0.0
     fling_list: bool = false
-    // Letter widths at size 1: 95 regular, then 95 bold.
+    // For the display and the results: see `bloody.boxes`.
+    ready: bool = false
+    corrected: bool = false
+    praise: str
+    // What a screen reader should announce.
+    say: str
+    // Letter widths at size 1: 95 letters and three signs, regular then bold.
     widths: Vec<f32>
     controls: Vec<Control>
     // Set when `controls` matches the screen; `rev` counts the remakes.
@@ -110,7 +118,7 @@ pub struct Menu {
 }
 
 pub fn Menu.new() -> Menu {
-    Menu { set: defaults(), list: Setlist { songs: [], at: 0 }, status: "", notice: "", widths: Vec.filled(190, 0.42), controls: [] }
+    Menu { set: defaults(), list: Setlist { songs: [], at: 0 }, status: "", notice: "", widths: Vec.filled(196, 0.42), praise: "", say: "", controls: [] }
 }
 
 priv fn defaults() -> Settings {
@@ -289,8 +297,7 @@ priv fn Menu.shift(mut m: Menu, by: f32) {
 
 /// The controls and any message, as JSON for the page.
 pub fn Menu.sheet(m: Menu) -> str {
-    let say = if m.notice.is_empty() { m.status.clone() } else { "${m.notice} ${m.status}" }
-    "{\"say\":${std.json.encode(say)},\"items\":${std.json.encode(m.controls)}}"
+    "{\"say\":${std.json.encode(m.say)},\"items\":${std.json.encode(m.controls)}}"
 }
 
 // ---------- text ----------
@@ -298,7 +305,8 @@ pub fn Menu.sheet(m: Menu) -> str {
 pub fn Menu.measure(m: Menu, text: str, size: f32, bold: bool) -> f32 {
     let sum: f32 = 0.0
     for c in text.chars() {
-        sum += if c >= 32 && c < 127 { m.widths[(c - 32).to_u64() + (if bold { 95 } else { 0 })] } else if c < 0x1100 { 0.45 } else { 1.0 }
+        let known: u64 = if c >= 32 && c < 127 { (c - 32).to_u64() } else if c == 0xD7 { 95 } else if c == 0xB7 { 96 } else if c == 0x2026 { 97 } else { 98 }
+        sum += if known < 98 { m.widths[known + (if bold { 98 } else { 0 })] } else if c < 0x1100 { 0.45 } else { 1.0 }
     }
     sum * size
 }
@@ -321,10 +329,10 @@ pub fn Menu.wrap(m: Menu, text: str, size: f32, width: f32) -> Vec<str> {
 
 /// The part of the page that something may show in.
 @derive(Copy)
-struct Frame { x: f32, w: f32, top: f32, end: f32 }
+pub struct Frame { x: f32, w: f32, top: f32, end: f32 }
 
 /// Put a control on the list for the page, cut to the part that shows.
-priv fn Menu.offer(mut m: Menu, f: Frame, move c: Control) {
+pub fn Menu.offer(mut m: Menu, f: Frame, move c: Control) {
     if m.fresh { return }
     let top = std.f32.clamp(c.y, f.top, f.end - 1.0)
     let end = std.f32.clamp(c.y + c.h, top + 1.0, f.end)
@@ -336,7 +344,7 @@ priv fn nudge(y: f32, h: f32, top: f32, end: f32) -> f32 {
     if y - 6.0 < top { y - 6.0 - top } else if y + h + 6.0 > end { y + h + 6.0 - end } else { 0.0 }
 }
 
-priv fn Menu.ring(m: Menu, mut p: bloody.draw.Pen, id: u32, x: f32, y: f32, w: f32, h: f32) {
+pub fn Menu.ring(m: Menu, mut p: bloody.draw.Pen, id: u32, x: f32, y: f32, w: f32, h: f32) {
     if m.focus == id { p.edge(x - 3.5, y - 3.5, w + 7.0, h + 7.0, 9.0, BILE, 3.0, 0.0) }
 }
 
@@ -349,8 +357,9 @@ priv fn Menu.lines(m: Menu, mut p: bloody.draw.Pen, text: str, x: f32, y: f32, w
     at - y
 }
 
-/// Draw the menu and, when something changed, list its controls again.
-pub fn Menu.show(mut m: Menu, mut p: bloody.draw.Pen, v: bloody.draw.View, c: bloody.chart.Chart, dt: f32) {
+/// Start a frame: glide on after a flick, and list the controls again if
+/// something changed.
+pub fn Menu.begin(mut m: Menu, dt: f32) {
     if m.fling.abs() > 5.0 {
         let by = m.fling * dt
         m.shift(by)
@@ -360,6 +369,34 @@ pub fn Menu.show(mut m: Menu, mut p: bloody.draw.Pen, v: bloody.draw.View, c: bl
         m.controls.clear()
         m.rev += 1
     }
+}
+
+/// End a frame, scrolling on if the focused control is out of view.
+pub fn Menu.finish_frame(mut m: Menu, f: Frame) {
+    m.fresh = true
+    if m.scroll > m.slack {
+        m.scroll = m.slack
+        m.fresh = false
+    }
+    if m.seek != 0 { m.find(f) }
+}
+
+/// A different screen: forget what belonged to the last one.
+pub fn Menu.turn_page(mut m: Menu) {
+    m.hover = 0
+    m.focus = 0
+    m.seek = 0
+    m.scroll = 0.0
+    m.slack = 0.0
+    m.list_top = 0.0
+    m.list_end = 0.0
+    m.fling = 0.0
+}
+
+/// Draw the menu and, when something changed, list its controls again.
+pub fn Menu.show(mut m: Menu, mut p: bloody.draw.Pen, v: bloody.draw.View, c: bloody.chart.Chart, dt: f32) {
+    m.begin(dt)
+    m.say = if m.notice.is_empty() { m.status.clone() } else { "${m.notice} ${m.status}" }
     let pad = if v.narrow { 16.0 } else { 28.0 }
     let head = if v.narrow { v.h * 0.32 } else { 0.0 }
     let wide = if v.narrow { v.w } else { v.left }
@@ -414,13 +451,7 @@ pub fn Menu.show(mut m: Menu, mut p: bloody.draw.Pen, v: bloody.draw.View, c: bl
     thumb(mut p, wide - 7.0, head + 4.0, v.h - head - 8.0, m.scroll, m.slack)
     p.restore()
     if m.dropping { p.edge(7.0, head + 7.0, wide - 14.0, v.h - head - 14.0, 4.0, BILE, 6.0, 14.0) }
-
-    m.fresh = true
-    if m.scroll > m.slack {
-        m.scroll = m.slack
-        m.fresh = false
-    }
-    if m.seek != 0 { m.find(f) }
+    m.finish_frame(f)
 }
 
 /// Bring the focused control into view.
@@ -437,7 +468,7 @@ priv fn Menu.find(mut m: Menu, f: Frame) {
 }
 
 /// A scroll bar, when there is anything to scroll.
-priv fn thumb(mut p: bloody.draw.Pen, x: f32, y: f32, h: f32, at: f32, slack: f32) {
+pub fn thumb(mut p: bloody.draw.Pen, x: f32, y: f32, h: f32, at: f32, slack: f32) {
     if slack < 1.0 { return }
     let size = std.f32.max(24.0, h * h / (h + slack))
     p.slab(x, y + (h - size) * at / slack, 4.0, size, 2.0, 0x651C22)

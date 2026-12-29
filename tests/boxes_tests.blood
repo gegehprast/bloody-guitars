@@ -1,0 +1,106 @@
+namespace bloody.boxes_tests
+
+// A finished round of one song: `hit` of 20 notes, on Medium.
+priv fn over(hit: u64, late: f32) -> bloody.round.Game {
+    let g = bloody.round.Game.new()
+    g.chart.length = 12.0
+    let notes: Vec<bloody.chart.Note> = [bloody.chart.Note { t: 1.0 + i.to_f32() * 0.5, lane: 0, dur: 0.0, phrase: -1 } for i in 0..20]
+    g.chart.levels.push([])
+    g.chart.levels.push(notes)
+    g.menu.setlist("{\"songs\":[{\"name\":\"A song\",\"artist\":\"\",\"best\":[-1,-1,-1,-1],\"top\":[-1,-1,-1,-1]}],\"at\":0}")
+    let rules = bloody.round.Rules { nofail: true }
+    g.round = bloody.round.start(g.chart, 1, false)
+    g.live = true
+    for i in 0..20 {
+        let t = 1.0 + i.to_f32() * 0.5
+        g.round.tick(t + late, 12.0, rules)
+        if i < hit {
+            g.round.press(0, t + late, rules)
+            g.round.release(0)
+        }
+    }
+    g.round.tick(13.0, 12.0, rules)
+    g
+}
+
+priv fn draw(mut g: bloody.round.Game, screen: u32, w: f32, h: f32) {
+    let pen = bloody.draw.Pen { out: [] }
+    g.view = bloody.draw.view(screen, w, h)
+    g.menu.fresh = false
+    bloody.boxes.show(mut pen, mut g, screen, 0.016)
+}
+
+priv fn find(g: bloody.round.Game, id: u32) -> str {
+    for c in g.menu.controls { if c.id == id { return c.label.clone() } }
+    ""
+}
+
+test "numbers get commas" {
+    for pair in [(0u64, "0"), (999, "999"), (1000, "1,000"), (1234567, "1,234,567")] { assert bloody.boxes.commas(pair.0) == pair.1 }
+}
+
+test "only a better score is a record" {
+    let g = over(20, 0.0)
+    let first: f64 = 0.0
+    if bloody.boxes.finish(mut g) is .Some(r) {
+        first = r.score
+        assert r.level == 1 && r.percent == 100
+    }
+    assert first > 0.0 && g.menu.praise == "New best score"
+    assert bloody.boxes.finish(mut g) is .None
+    assert g.menu.praise == "Best ${bloody.boxes.commas(first.to_u64())}"
+    assert g.menu.list.songs[0].best[1] == 100
+}
+
+test "autoplay and dying set no record" {
+    let g = over(20, 0.0)
+    g.round.auto = true
+    assert bloody.boxes.finish(mut g) is .None
+    assert g.menu.praise == "Played by the skeleton"
+    g.round.auto = false
+    g.round.dead = true
+    assert bloody.boxes.finish(mut g) is .None
+    assert g.menu.praise == ""
+}
+
+test "results offer to fix late timing once" {
+    let g = over(20, 0.03)
+    bloody.boxes.finish(mut g)
+    draw(mut g, 3, 1280.0, 760.0)
+    assert find(g, 71).contains("30 ms late") && find(g, 71).contains("A song, Medium. 5 of 5 skulls")
+    assert find(g, 67) == "Correct my timing"
+    assert bloody.boxes.press(mut g, 67) == 0x30000
+    assert g.menu.set.offset == 30.0
+    draw(mut g, 3, 1280.0, 760.0)
+    assert find(g, 67) == "" && find(g, 71).contains("Timing offset is now 30 ms")
+}
+
+test "every box fits or scrolls on every page size" {
+    let g = over(20, 0.03)
+    bloody.boxes.finish(mut g)
+    for size in [(1280.0f32, 760.0f32), (390.0, 800.0), (740.0, 340.0)] {
+        for screen in [1u32, 2, 3] {
+            g.menu.turn_page()
+            draw(mut g, screen, size.0, size.1)
+            for c in g.menu.controls { assert c.x >= 0.0 && c.x + c.w <= size.0 && c.y >= 0.0 && c.y + c.h <= size.1 }
+        }
+        g.menu.look_at(66)
+        for _ in 0..40 { draw(mut g, 3, size.0, size.1) }
+        let tall: f32 = 0.0
+        for c in g.menu.controls { if c.id == 66 { tall = c.h } }
+        assert tall == 46.0
+    }
+}
+
+test "score and bars flank the neck when there is room" {
+    for size in [(1280.0f32, 760.0f32), (1964.0, 1308.0), (3440.0, 1440.0), (2560.0, 1080.0)] {
+        let v = bloody.draw.view(1, size.0, size.1)
+        let at = bloody.boxes.spots(v)
+        let foot = at.top + 104.0 * at.k
+        assert at.beside
+        // Clear of the neck, but never far from it.
+        assert v.cx - at.score > bloody.draw.neck_edge(v, foot) && v.cx - at.score < bloody.draw.neck_edge(v, foot) + 40.0
+        assert (at.bars + at.score - v.cx * 2.0).abs() < 0.01 && at.bars + at.w <= v.w && foot < v.h * 0.7
+    }
+    for size in [(390.0f32, 800.0f32), (740.0, 900.0)] { assert !bloody.boxes.spots(bloody.draw.view(1, size.0, size.1)).beside }
+}

@@ -52,6 +52,8 @@ pub fn device(h: u64, calm: bool, touch: bool) {
 pub fn layout(h: u64, screen: u32, w: f32, height: f32) {
     std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
         g.view = bloody.draw.view(screen, w, height)
+        if screen != g.screen { g.menu.turn_page() }
+        g.screen = screen
         g.menu.fresh = false
     }
 }
@@ -113,29 +115,14 @@ pub fn events(h: u64) -> u32 {
     }
 }
 
-/// Score, streak, multiplier, blood, rage, raging, progress, percent, brutal,
-/// misses, longest streak, skulls, lateness in ms, dead, level, autoplay.
-@export("bg_status")
-pub fn status(h: u64, mut out: [f32]) -> u32 {
-    let row: Vec<f32> = std.hot.with_box(h) { g: bloody.round.Game =>
-        if !g.live { return [] }
-        [
-            g.round.score.round().to_f32(), g.round.streak.to_f32(), g.round.multiplier().to_f32(), g.round.blood, g.round.rage, if g.round.raging { 1.0 } else { 0.0 },
-            std.f32.clamp(g.round.now / g.chart.length, 0.0, 1.0), g.round.percent().to_f32(), g.round.brutal.to_f32(), g.round.misses.to_f32(), g.round.longest.to_f32(),
-            g.round.skulls().to_f32(), if g.round.over { g.round.lateness() } else { 0.0 }, if g.round.dead { 1.0 } else { 0.0 }, g.round.level.to_f32(), if g.round.auto { 1.0 } else { 0.0 },
-        ]
+/// Close a finished round. Writes a new best score as JSON, or nothing.
+@export("bg_finish")
+pub fn finish(h: u64, mut out: [u8]) -> u32 {
+    let words: str = std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        if !g.live { return "" }
+        if bloody.boxes.finish(mut g) is .Some(best) { std.json.encode(best) } else { "" }
     }
-    give(row, mut out)
-}
-
-@export("bg_verdict")
-pub fn verdict(h: u64, mut out: [u8]) -> u32 {
-    std.hot.with_box(h) { g: bloody.round.Game =>
-        if !g.live { return 0 }
-        let words = g.round.verdict()
-        for i in 0..words.len() { out[i] = words.byte(i) }
-        words.len().to_u32()
-    }
+    write(words, mut out)
 }
 
 @export("bg_frame")
@@ -149,7 +136,7 @@ pub fn frame(h: u64, screen: u32, clock: f32, dt: f32, resuming: bool, mut out: 
 }
 
 /// Pictures the page keeps: 0 backdrop, 1 and 2 crowds, 3 to 8 skull notes,
-/// 9 to 14 results with that many skulls won, 15 the crowd's raised hands.
+/// 9 the crowd's raised hands.
 @export("bg_picture")
 pub fn picture(h: u64, which: u32, w: f32, height: f32, mut out: [f32]) -> u32 {
     let ops: Vec<f32> = std.hot.with_box(h) { g: bloody.round.Game =>
@@ -157,18 +144,15 @@ pub fn picture(h: u64, which: u32, w: f32, height: f32, mut out: [f32]) -> u32 {
         match which {
             0 => bloody.draw.backdrop(mut pen, g.view),
             1 | 2 => bloody.draw.crowd(mut pen, w, height, which.to_u64()),
-            15 => bloody.draw.hands(mut pen, w, height),
-            _ => {
-                if which < 9 { bloody.draw.sprite(mut pen, (which - 3).to_u64()) }
-                else { for i in 0..5 { bloody.draw.skull(mut pen, 60.0 + i.to_f32() * 70.0, 40.0, 28.0, if i < (which - 9).to_u64() { 0xE8262E } else { 0x4A151A }, 0.0) } }
-            }
+            9 => bloody.draw.hands(mut pen, w, height),
+            _ => bloody.draw.sprite(mut pen, std.num.clamp(which, 3, 8).to_u64() - 3),
         }
         pen.out
     }
     give(ops, mut out)
 }
 
-// ---------- the menu ----------
+// ---------- the menu and boxes ----------
 
 priv fn write(text: str, mut out: [u8]) -> u32 {
     if text.len() > out.len() { return 0 }
@@ -189,7 +173,7 @@ pub fn menu_saved(h: u64, mut out: [u8]) -> u32 {
     write(words, mut out)
 }
 
-/// JSON: {"songs":[{"name","artist","best"}],"at"}.
+/// JSON: {"songs":[{"name","artist","best","top","fixed"}],"at"}.
 @export("bg_menu_setlist")
 pub fn menu_setlist(h: u64, text: [u8]) {
     let words = std.text.from_utf8_lossy(text)
@@ -213,28 +197,26 @@ pub fn menu_tell(h: u64, kind: u32, names: [u8]) {
     std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.tell(kind, words) }
 }
 
-/// Letter widths at size 1 for characters 32 to 126, regular then bold.
+/// Letter widths at size 1 for characters 32 to 126, then ×, · and …: regular, then bold.
 @export("bg_menu_letters")
 pub fn menu_letters(h: u64, widths: [f32]) {
     std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
-        for i in 0..std.num.min(widths.len(), 190) { g.menu.widths[i] = widths[i] }
+        for i in 0..std.num.min(widths.len(), 196) { g.menu.widths[i] = widths[i] }
         g.menu.fresh = false
     }
 }
 
-/// Returns an action times 65536, plus the song it is about: 1 pick files,
-/// 2 play, 3 save the settings, 4 choose a song, 5 remove one.
-@export("bg_menu_press")
-pub fn menu_press(h: u64, id: u32) -> u32 { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.press(id) } }
+/// Use a control. Returns an action times 65536, plus the song it is about:
+/// 1 pick files, 2 play, 3 save the settings, 4 choose a song, 5 remove one,
+/// 6 pause, 7 resume, 8 quit to the menu, 9 rage.
+@export("bg_use")
+pub fn use_control(h: u64, id: u32) -> u32 { std.hot.with_box_mut(h) { mut g: bloody.round.Game => bloody.boxes.press(mut g, id) } }
 
 @export("bg_menu_turn")
 pub fn menu_turn(h: u64, id: u32, up: bool) -> u32 { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.turn(id, up) } }
 
 @export("bg_menu_slide")
 pub fn menu_slide(h: u64, id: u32, value: f32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.slide(id, value) } }
-
-@export("bg_menu_correct")
-pub fn menu_correct(h: u64, late: f32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.correct(late) } }
 
 /// Offer a key press to a fret that is waiting for one. True if it was taken.
 @export("bg_menu_bind")
@@ -243,28 +225,37 @@ pub fn menu_bind(h: u64, code: [u8]) -> bool {
     std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.bind(words) }
 }
 
-@export("bg_menu_hover")
-pub fn menu_hover(h: u64, id: u32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.hover = id } }
+@export("bg_hover")
+pub fn hover(h: u64, id: u32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.hover = id } }
 
-@export("bg_menu_focus")
-pub fn menu_focus(h: u64, id: u32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.look_at(id) } }
+@export("bg_focus")
+pub fn focus(h: u64, id: u32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.look_at(id) } }
+
+/// Scroll until a control shows.
+@export("bg_seek")
+pub fn seek(h: u64, id: u32) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        g.menu.seek = id
+        g.menu.fresh = false
+    }
+}
 
 @export("bg_menu_drop")
 pub fn menu_drop(h: u64, on: bool) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.dropping = on } }
 
-@export("bg_menu_scroll")
-pub fn menu_scroll(h: u64, y: f32, by: f32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.wheel(y, by) } }
+@export("bg_scroll")
+pub fn scroll(h: u64, y: f32, by: f32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.wheel(y, by) } }
 
 /// Keep scrolling after a finger lifts, at `speed` pixels a second.
-@export("bg_menu_fling")
-pub fn menu_fling(h: u64, speed: f32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.fling = speed } }
+@export("bg_fling")
+pub fn fling(h: u64, speed: f32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.fling = speed } }
 
 /// Grows each time the controls change, so the page knows to read them again.
-@export("bg_menu_rev")
-pub fn menu_rev(h: u64) -> u32 { std.hot.with_box(h) { g: bloody.round.Game => g.menu.rev } }
+@export("bg_controls_rev")
+pub fn controls_rev(h: u64) -> u32 { std.hot.with_box(h) { g: bloody.round.Game => g.menu.rev } }
 
-@export("bg_menu_controls")
-pub fn menu_controls(h: u64, mut out: [u8]) -> u32 {
+@export("bg_controls")
+pub fn controls(h: u64, mut out: [u8]) -> u32 {
     let words: str = std.hot.with_box(h) { g: bloody.round.Game => g.menu.sheet() }
     write(words, mut out)
 }

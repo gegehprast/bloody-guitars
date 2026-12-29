@@ -11,35 +11,10 @@
 <body data-screen="menu">
 <canvas id="stage" aria-label="Game stage"></canvas>
 
-<!-- Blood draws the menu on the canvas. This holds an invisible control over each part of it. -->
-<main id="menu"></main>
+<!-- Blood draws every screen on the canvas. This holds an invisible control over each part of it. -->
+<main id="controls"></main>
 <p id="said" role="status"></p>
 <input id="file" type="file" accept="audio/*,.mp3" multiple hidden>
-
-<div id="hud" aria-hidden="true">
-  <div class="left"><strong id="score">0</strong><span id="streak"></span></div>
-  <div class="right">
-    <div class="meter"><span>Blood</span><i><b id="blood"></b></i></div>
-    <button class="meter" id="rage-btn" tabindex="-1"><span id="rage-label">Rage</span><i><b id="rage"></b></i></button>
-  </div>
-  <button id="pause" tabindex="-1" aria-label="Pause"><svg viewBox="0 0 20 20" width="20" height="20"><path d="M4 3h4v14H4zM12 3h4v14h-4z" fill="currentColor"/></svg></button>
-  <div id="progress"><b></b></div>
-</div>
-
-<div id="paused" class="sheet" role="dialog" aria-label="Paused">
-  <h2>Paused</h2>
-  <button id="resume" class="main">Resume</button><button id="restart">Restart song</button><button id="quit">Quit to setlist</button>
-</div>
-
-<div id="results" class="sheet" role="dialog" aria-label="Results">
-  <h2 id="verdict"></h2>
-  <p id="played"></p>
-  <canvas id="skulls" width="400" height="80" role="img"></canvas>
-  <strong id="final"></strong><p id="best"></p>
-  <dl id="stats"></dl>
-  <p id="timing"></p><button id="fix" hidden>Correct my timing</button>
-  <button id="again" class="main">Play again</button><button id="back">Back to setlist</button>
-</div>
 <script src="bloody.wasm.js"></script>
 <script src="host.js"></script>
 </body>

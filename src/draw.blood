@@ -99,6 +99,9 @@ priv fn View.k(_v: View, z: f32) -> f32 { 1.0 / (1.0 + 3.4 * z) }
 priv fn View.y(v: View, z: f32) -> f32 { v.horizon + (v.near - v.horizon) * v.k(z) }
 priv fn View.x(v: View, lane: f32, z: f32) -> f32 { v.cx + (lane / 2.5 - 1.0) * v.half * v.k(z) }
 
+/// How far the neck, with its rim, reaches either side of the middle at height `y`.
+pub fn neck_edge(v: View, y: f32) -> f32 { v.half * 1.09 * (y - v.horizon) / (v.near - v.horizon) }
+
 pub fn lane_at(v: View, x: f32) -> u64 { std.f32.clamp((x - v.cx + v.half) / (v.half * 2.0) * 5.0, 0.0, 4.0).to_u64() }
 
 // ---------- backdrop ----------
@@ -685,5 +688,6 @@ pub fn frame(mut p: Pen, mut g: bloody.round.Game, screen: u32, clock: f32, dt: 
         }
         if resuming { p.words("Ready", v.cx, v.h * 0.55, big * 1.7, BONE) }
         else if g.round.now < 0.0 && screen == 1 { p.words("${(-g.round.now).ceil().to_u64()}", v.cx, v.h * 0.55, big * 2.0, BONE) }
+        if screen > 0 { bloody.boxes.show(mut p, mut g, screen, dt) }
     }
 }

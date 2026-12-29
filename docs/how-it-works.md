@@ -6,8 +6,8 @@ This explains how a song file becomes a playable game, and where to look in the 
 
 The game has two halves:
 
-- **Blood** (`src/`) makes every decision: which notes to play, whether you hit them, how the score moves, what each frame looks like, and everything about the menu. It is compiled to WebAssembly.
-- **JavaScript** (`web/host.js`) does what a browser doesn't let WebAssembly do directly: read files, decode MP3s, play sound, receive key presses, store songs and draw on the canvas. The score display, pause box and results box are ordinary HTML that it fills in.
+- **Blood** (`src/`) makes every decision: which notes to play, whether you hit them, how the score moves, what each frame looks like, and every word, button and box on the screen. It is compiled to WebAssembly.
+- **JavaScript** (`web/host.js`) does what a browser doesn't let WebAssembly do directly: read files, decode MP3s, play sound, receive key presses, store songs and draw on the canvas.
 
 ```mermaid
 flowchart TD
@@ -90,11 +90,11 @@ Things that don't change every frame (the backdrop, crowd rows and skull notes) 
 
 If the system asks for reduced motion, the skeleton and crowd stop dancing and the string effects are simpler.
 
-## The menu
+## The menu and boxes
 
-The menu is in `src/menu.blood`. It holds the settings and the setlist, lays out and draws every part with the same `Pen`, and handles scrolling and changing keys.
+The menu is in `src/menu.blood`. It holds the settings and the setlist, lays out and draws every part with the same `Pen`, and handles scrolling and changing keys. The score display, pause box and results are in `src/boxes.blood` and share the menu's text and scrolling.
 
-A canvas is only a picture, so on its own it wouldn't work with the Tab key or a screen reader, and couldn't open the file picker. To fix that, Blood also gives the page a list of its controls: what each one is, its label and where it is. `syncMenu` in `web/host.js` keeps an invisible HTML button or slider over each. When you use one, JavaScript passes its number to `bg_menu_press`, and Blood decides what happens. Sometimes it asks for something only the page can do, such as opening the file picker or starting the music.
+A canvas is only a picture, so on its own it wouldn't work with the Tab key or a screen reader, and couldn't open the file picker. To fix that, Blood also gives the page a list of its controls: what each one is, its label and where it is. `syncControls` in `web/host.js` keeps an invisible HTML button or slider over each. When you use one, JavaScript passes its number to `bg_use`, and Blood decides what happens. Sometimes it asks for something only the page can do, such as opening the file picker or starting the music.
 
 ## The built-in song
 
@@ -111,14 +111,14 @@ A canvas is only a picture, so on its own it wouldn't work with the Tab key or a
 | `bg_press`, `bg_release`, `bg_strum`, `bg_rage` | Passes on the player's input |
 | `bg_tick` | Moves the round to the current song time |
 | `bg_events` | Reports what JavaScript must act on: a clunk, muffled music, death or the end |
-| `bg_status` | Gives the score, streak, blood and rage for the display |
+| `bg_finish` | Closes a round and reports a new best score to save |
 | `bg_frame` | Writes the drawing list for one frame |
-| `bg_menu_press`, `bg_menu_slide` | Uses a button or slider in the menu |
-| `bg_menu_controls` | Lists the menu's controls for the page |
+| `bg_use`, `bg_menu_slide` | Uses a button or slider |
+| `bg_controls` | Lists the controls on screen for the page |
 
 JavaScript lends Blood a block of memory, and Blood writes its answer there.
 
-On each frame while you play, the page calls `bg_tick`, `bg_events`, `bg_status` and `bg_frame`, then draws the result. Key presses are sent as they happen, with the time of the press, so a slow frame doesn't spoil your timing.
+On each frame while you play, the page calls `bg_tick`, `bg_events` and `bg_frame`, then draws the result. Key presses are sent as they happen, with the time of the press, so a slow frame doesn't spoil your timing.
 
 ## What is saved
 
@@ -135,7 +135,7 @@ Everything stays in the browser. Added songs go in IndexedDB. Settings and best 
 | The string lights | `string_light` in `src/draw.blood`, `Round.shimmer` in `src/round.blood` |
 | The built-in song | `src/band.blood` |
 | The menu | `src/menu.blood` |
-| The pause and results boxes | `web/index.html`, `web/style.css`, `web/host.js` |
+| The score display, pause box and results | `src/boxes.blood` |
 
 After changing Blood code:
 

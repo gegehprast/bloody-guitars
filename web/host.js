@@ -1,10 +1,10 @@
 // The thin layer between the browser and Blood. The game itself (note charts,
-// the house band, rules, scoring, artwork, the menu) is in ../src and runs as
+// the house band, rules, scoring, artwork, every screen) is in ../src and runs as
 // WebAssembly. This file only does what a browser keeps for JavaScript: files,
 // audio output, input events, storage, and replaying Blood's drawing list on canvas.
 {
 const $ = id => document.getElementById(id);
-const LEVEL_NAMES = ['Easy', 'Medium', 'Hard', 'Expert'];
+const RESUME = 62, AGAIN = 65; // control ids in ../src/boxes.blood
 const SCREENS = { menu: 0, play: 1, paused: 2, results: 3 }, LEAD = 3;
 const calm = matchMedia('(prefers-reduced-motion: reduce)'), coarse = matchMedia('(pointer: coarse)');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -22,11 +22,6 @@ function openBlood(module) {
 const blood = openBlood(wasm), B = blood.e, game = B.bg_new();
 const ROOM = 1 << 17, page = blood.lend(ROOM);
 
-const readStatus = () => {
-  if (!B.bg_status(game, page, ROOM)) return null;
-  const [score, streak, times, blood_, rage, raging, progress, percent, brutal, misses, longest, skulls, late, dead, level, auto] = blood.view(page, 16);
-  return { score, streak, times, blood: blood_, rage, raging, progress, percent, brutal, misses, longest, skulls, late, dead, level, auto };
-};
 const sendDevice = () => B.bg_device(game, calm.matches, coarse.matches);
 
 // Text goes to Blood as UTF-8 and comes back the same way.
@@ -160,7 +155,7 @@ async function choose(id) {
 // The setlist as Blood shows it: newest first, the house band last.
 const row = () => songs.sort((a, b) => b.added - a.added);
 function listSongs() {
-  const list = row().map(s => ({ name: s.name, artist: s.artist, best: LEVEL_NAMES.map((_, i) => bests[s.id + ':' + i]?.percent ?? -1), fixed: s.id === 'demo' }));
+  const list = row().map(s => { const b = [0, 1, 2, 3].map(i => bests[s.id + ':' + i]); return { name: s.name, artist: s.artist, best: b.map(x => x?.percent ?? -1), top: b.map(x => x?.score ?? -1), fixed: s.id === 'demo' }; });
   tell(B.bg_menu_setlist, JSON.stringify({ songs: list, at: Math.max(0, songs.indexOf(current)) }));
 }
 function removeSong(s) {
@@ -172,61 +167,62 @@ addEventListener('dragover', e => { e.preventDefault(); B.bg_menu_drop(game, scr
 addEventListener('dragleave', e => { if (!e.relatedTarget) B.bg_menu_drop(game, false); });
 addEventListener('drop', e => { e.preventDefault(); B.bg_menu_drop(game, false); if (screen === 'menu') addFiles([...e.dataTransfer.files]); });
 
-// ---------- the menu ----------
-// Blood draws the menu and says what can be used where. Each control gets an
-// invisible native element on top, so clicks, Tab and screen readers all work.
-const menu = $('menu'), said = $('said'), idOf = e => +e.target.closest?.('[data-id]')?.dataset.id || 0;
-let seen = -1;
-function syncMenu() {
-  const rev = B.bg_menu_rev(game); if (rev === seen) return; seen = rev;
-  const { say, items } = JSON.parse(ask(B.bg_menu_controls)), old = new Map([...menu.children].map(e => [e.dataset.id, e]));
+// ---------- controls ----------
+// Blood draws every screen and says what can be used where. Each control gets
+// an invisible native element on top, so clicks, Tab and screen readers work.
+const over = $('controls'), said = $('said'), idOf = e => +e.target.closest?.('[data-id]')?.dataset.id || 0;
+let seen = -1, wanted = 0; // `wanted` is a control to focus once it is there
+function syncControls() {
+  const rev = B.bg_controls_rev(game); if (rev === seen) return; seen = rev;
+  const { say, items } = JSON.parse(ask(B.bg_controls)), old = new Map([...over.children].map(e => [e.dataset.id, e]));
   if (said.textContent !== say) said.textContent = say;
-  let at = menu.firstElementChild;
+  let at = over.firstElementChild;
   for (const c of items) {
     const tag = { slider: 'input', heading: 'h1', text: 'p' }[c.role] || 'button';
     let e = old.get(String(c.id)); old.delete(String(c.id));
     if (!e) { e = document.createElement(tag); e.dataset.id = c.id; if (tag === 'input') e.type = 'range'; if (c.role === 'radio' || c.role === 'checkbox') e.setAttribute('role', c.role); }
-    if (e === at) at = at.nextElementSibling; else menu.insertBefore(e, at);
+    if (e === at) at = at.nextElementSibling; else over.insertBefore(e, at);
     Object.assign(e.style, { left: c.x + 'px', top: c.y + 'px', width: c.w + 'px', height: c.h + 'px' });
     if (tag === 'input') { e.min = c.low; e.max = c.high; e.step = c.step; if (Math.abs(e.value - c.value) > 1e-4) e.value = c.value; e.setAttribute('aria-label', c.label); }
     else if (e.textContent !== c.label) e.textContent = c.label;
-    if (tag === 'button') e.disabled = c.off;
+    if (tag === 'button') { e.disabled = c.off; e.tabIndex = c.skip ? -1 : 0; }
     if (e.getAttribute('role')) { e.setAttribute('aria-checked', c.on); if (c.role === 'radio') e.tabIndex = c.on ? 0 : -1; }
     else if (c.role === 'disclosure') e.setAttribute('aria-expanded', c.on);
     else if (c.id >= 100 && c.id % 2 === 0) e.setAttribute('aria-pressed', c.on);
   }
   for (const e of old.values()) e.remove();
+  if (wanted) { over.querySelector(`[data-id="${wanted}"]`)?.focus(); B.bg_seek(game, wanted); wanted = 0; }
 }
 function act(what) {
   const song = row()[what & 0xffff];
-  [, () => $('file').click(), startRound, save, () => choose(song.id), () => removeSong(song)][what >>> 16]?.();
+  [, () => $('file').click(), startRound, save, () => choose(song.id), () => removeSong(song), pause, resume, quit, goRage][what >>> 16]?.();
 }
-menu.onclick = e => { const id = idOf(e); if (id && !drag?.moved) act(B.bg_menu_press(game, id)); };
-menu.oninput = e => { B.bg_menu_slide(game, idOf(e), +e.target.value); save(); };
-menu.onkeydown = e => {
+over.onclick = e => { const id = idOf(e); if (id && !drag?.moved) act(B.bg_use(game, id)); };
+over.oninput = e => { B.bg_menu_slide(game, idOf(e), +e.target.value); save(); };
+over.onkeydown = e => {
   const up = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: 0, ArrowUp: 0 }[e.code];
   if (up === undefined || e.target.getAttribute('role') !== 'radio') return;
-  e.preventDefault(); const next = B.bg_menu_turn(game, idOf(e), up); save(); syncMenu(); menu.querySelector(`[data-id="${next}"]`)?.focus();
+  e.preventDefault(); const next = B.bg_menu_turn(game, idOf(e), up); save(); syncControls(); over.querySelector(`[data-id="${next}"]`)?.focus();
 };
-menu.onpointerover = e => B.bg_menu_hover(game, e.pointerType === 'mouse' ? idOf(e) : 0);
-menu.onpointerleave = () => B.bg_menu_hover(game, 0);
-menu.addEventListener('focusin', e => B.bg_menu_focus(game, e.target.matches(':focus-visible') ? idOf(e) : 0));
-menu.addEventListener('focusout', () => B.bg_menu_focus(game, 0));
-menu.addEventListener('wheel', e => { if (!e.ctrlKey) B.bg_menu_scroll(game, e.clientY, e.deltaY * (e.deltaMode ? 25 : 1)); }, { passive: true });
+over.onpointerover = e => B.bg_hover(game, e.pointerType === 'mouse' ? idOf(e) : 0);
+over.onpointerleave = () => B.bg_hover(game, 0);
+over.addEventListener('focusin', e => B.bg_focus(game, e.target.matches(':focus-visible') ? idOf(e) : 0));
+over.addEventListener('focusout', () => B.bg_focus(game, 0));
+over.addEventListener('wheel', e => { if (!e.ctrlKey) B.bg_scroll(game, e.clientY, e.deltaY * (e.deltaMode ? 25 : 1)); }, { passive: true });
 // Drag to scroll by touch. A drag is not a click.
 let drag = null;
-menu.addEventListener('pointerdown', e => { drag = e.pointerType === 'mouse' || e.target.type === 'range' ? null : { id: e.pointerId, from: e.clientY, y: e.clientY, t: e.timeStamp, speed: 0, moved: false }; });
-menu.addEventListener('pointermove', e => {
+over.addEventListener('pointerdown', e => { drag = e.pointerType === 'mouse' || e.target.type === 'range' ? null : { id: e.pointerId, from: e.clientY, y: e.clientY, t: e.timeStamp, speed: 0, moved: false }; });
+over.addEventListener('pointermove', e => {
   if (e.pointerId !== drag?.id || drag.done || !drag.moved && Math.abs(e.clientY - drag.from) < 8) return;
-  const by = drag.y - e.clientY; B.bg_menu_scroll(game, drag.from, by);
+  const by = drag.y - e.clientY; B.bg_scroll(game, drag.from, by);
   drag.speed = by / Math.max(1, e.timeStamp - drag.t) * 1000; drag.moved = true; drag.y = e.clientY; drag.t = e.timeStamp;
 });
-addEventListener('pointerup', e => { if (e.pointerId !== drag?.id) return; if (drag.moved && e.timeStamp - drag.t < 60) B.bg_menu_fling(game, clamp(drag.speed, -3000, 3000)); drag.done = true; });
+addEventListener('pointerup', e => { if (e.pointerId !== drag?.id) return; if (drag.moved && e.timeStamp - drag.t < 60) B.bg_fling(game, clamp(drag.speed, -3000, 3000)); drag.done = true; });
 
 // Blood lays out its own text, so it needs the width of each letter.
 function sendLetters() {
   const k = document.createElement('canvas').getContext('2d'), all = [];
-  for (const weight of [500, 700]) { k.font = `${weight} 100px ${SANS}`; for (let i = 32; i < 127; i++) all.push(k.measureText(String.fromCharCode(i)).width / 100); }
+  for (const weight of [500, 700]) { k.font = `${weight} 100px ${SANS}`; for (const ch of [...Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)), '×', '·', '…']) all.push(k.measureText(ch).width / 100); }
   const p = blood.lend(all.length); blood.view(p, all.length).set(all); B.bg_menu_letters(game, p, all.length); B.blood_free(p, all.length * 4);
 }
 
@@ -270,10 +266,10 @@ function startRound() {
   muffle.frequency.cancelScheduledValues(0); muffle.frequency.value = 20000;
   startAt = ac.currentTime + LEAD; source.start(startAt); syncClock(true);
   B.bg_tick(game, songTime(performance.now()));
-  show('play'); shown = {}; hud();
+  show('play');
 }
 function stopSource() { if (source) { try { source.stop(); } catch {} source.disconnect(); source = null; } }
-function pause() { if (screen !== 'play' || ended) return; resuming = 0; ac.suspend(); show('paused'); $('resume').focus(); }
+function pause() { if (screen !== 'play' || ended) return; resuming = 0; ac.suspend(); show('paused'); wanted = RESUME; }
 function resume() { if (screen !== 'paused') return; document.activeElement?.blur(); for (let l = 0; l < 5; l++) B.bg_release(game, l); show('play'); resuming = performance.now() + 1500; }
 function quit() { stopSource(); ac.resume(); live = false; B.bg_quit(game); show('menu'); listSongs(); }
 
@@ -291,21 +287,9 @@ function react() {
 }
 
 function finish() {
-  stopSource(); const r = readStatus(), score = r.score, key = current.id + ':' + r.level, before = bests[key];
-  const n = B.bg_verdict(game, page, 256);
-  $('verdict').textContent = new TextDecoder().decode(new Uint8Array(B.memory.buffer, page, n));
-  $('played').textContent = `${current.name}, ${LEVEL_NAMES[r.level]}${r.dead ? `, ${Math.round(r.progress * 100)}% through` : ''}`;
-  const k = $('skulls').getContext('2d'); k.clearRect(0, 0, 400, 80); paint(k, 9 + r.skulls);
-  $('skulls').setAttribute('aria-label', `${r.skulls} of 5 skulls`);
-  $('final').textContent = score.toLocaleString();
-  const record = !r.auto && !r.dead && (!before || score > before.score);
-  $('best').textContent = r.auto ? 'Played by the skeleton' : record ? 'New best score' : before ? `Best ${before.score.toLocaleString()}` : '';
-  if (record) { bests[key] = { score, percent: r.percent }; write('bg-bests', bests); }
-  $('stats').innerHTML = [['Hit', r.percent + '%'], ['Brutal', r.brutal], ['Missed', r.misses], ['Streak', r.longest]].map(([a, b]) => `<div><dt>${a}</dt><dd>${b}</dd></div>`).join('');
-  const off = Math.abs(r.late) >= 12;
-  $('timing').textContent = off ? `You usually hit ${Math.abs(r.late)} ms ${r.late > 0 ? 'late' : 'early'}.` : '';
-  $('fix').hidden = !off; $('fix').onclick = () => { B.bg_menu_correct(game, r.late); save(); $('timing').textContent = `Timing offset is now ${set.offset} ms.`; $('fix').hidden = true; };
-  show('results'); $('again').focus();
+  stopSource(); const best = ask(B.bg_finish);
+  if (best) { const { level, score, percent } = JSON.parse(best); bests[current.id + ':' + level] = { score, percent }; write('bg-bests', bests); }
+  show('results'); wanted = AGAIN;
 }
 
 // ---------- input ----------
@@ -351,8 +335,6 @@ function pollPad(ms) {
   padWas = now;
 }
 
-$('again').onclick = startRound; $('restart').onclick = startRound;
-$('resume').onclick = resume; $('quit').onclick = quit; $('back').onclick = quit; $('pause').onclick = pause; $('rage-btn').onclick = goRage;
 
 // ---------- canvas ----------
 const SANS = '"Barlow Condensed","Arial Narrow",sans-serif';
@@ -409,18 +391,7 @@ function layout() {
   canvas.width = w * dpr; canvas.height = h * dpr; c.setTransform(dpr, 0, 0, dpr, 0, 0); prepare(c);
   B.bg_layout(game, SCREENS[screen], w, h);
   const fans = h * (screen === 'menu' ? 0.2 : 0.24);
-  layers = [picture(0, w, h), picture(1, w + 60, fans), picture(2, w + 60, fans), picture(15, w + 90, fans)];
-}
-
-let shown = {};
-function put(id, v) { if (shown[id] !== v) { shown[id] = v; $(id).textContent = v; } }
-function bar(el, v) { el.style.transform = `scaleX(${v.toFixed(3)})`; }
-const progress = $('progress').firstElementChild;
-function hud() {
-  const s = readStatus(); if (!s) return;
-  put('score', s.score.toLocaleString()); put('streak', `${s.times}× · ${s.streak} in a row${s.auto ? ' · autoplay' : ''}`);
-  bar($('blood'), s.blood); bar($('rage'), s.rage); bar(progress, s.progress);
-  const ready = s.rage >= 0.5 && !s.raging; $('rage-btn').classList.toggle('ready', ready); put('rage-label', ready ? coarse.matches ? 'Tap' : 'Space' : 'Rage');
+  layers = [picture(0, w, h), picture(1, w + 60, fans), picture(2, w + 60, fans), picture(9, w + 90, fans)];
 }
 
 let before = performance.now();
@@ -431,11 +402,10 @@ function frame(ms) {
   if (screen === 'play') {
     if (resuming) { if (ms >= resuming) { resuming = 0; const mine = source; ac.resume().then(() => { if (source === mine) syncClock(true); }); } }
     else if (ac.state === 'running') { syncClock(); B.bg_tick(game, songTime(performance.now())); react(); }
-    hud();
   }
   const n = B.bg_frame(game, SCREENS[screen], ms / 1000, dt, !!resuming, page, ROOM);
   replay(c, blood.view(page, n), n);
-  if (screen === 'menu') syncMenu();
+  syncControls();
 }
 
 addEventListener('resize', layout);

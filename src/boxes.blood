@@ -1,0 +1,261 @@
+namespace bloody.boxes
+
+// What lies over the stage: the score display, the pause box and the results.
+// They share the menu's text, controls and scrolling.
+
+const INK: u32 = 0x170507
+const SLAB: u32 = 0x25090C
+const RUST: u32 = 0x4A151A
+const BONE: u32 = 0xF3E3C6
+const DIM: u32 = 0xCDA893
+const BLOOD: u32 = 0xD3222A
+const BILE: u32 = 0xF2C230
+
+const PAUSE: u32 = 60
+const RAGE: u32 = 61
+const RESUME: u32 = 62
+const RESTART: u32 = 63
+const QUIT: u32 = 64
+const AGAIN: u32 = 65
+const BACK: u32 = 66
+const FIX: u32 = 67
+const TITLE: u32 = 70
+const SUMMARY: u32 = 71
+
+// More for the page to do: see `bloody.menu.Menu.press`.
+const DO_PLAY: u32 = 0x20000
+const DO_SAVE: u32 = 0x30000
+const DO_PAUSE: u32 = 0x60000
+const DO_RESUME: u32 = 0x70000
+const DO_QUIT: u32 = 0x80000
+const DO_RAGE: u32 = 0x90000
+
+/// A new best score, for the page to store.
+@derive(std.Json)
+pub struct Record { level: u64, score: f64, percent: i64 }
+
+/// Use any control on any screen. Returns what the page must do.
+pub fn press(mut g: bloody.round.Game, id: u32) -> u32 {
+    if id < PAUSE || id > FIX { return g.menu.press(id) }
+    g.menu.fresh = false
+    if id == FIX {
+        let late = g.round.lateness()
+        g.menu.correct(late)
+        g.menu.corrected = true
+        return DO_SAVE
+    }
+    if id == PAUSE { DO_PAUSE } else if id == RAGE { DO_RAGE } else if id == RESUME { DO_RESUME } else if id == RESTART || id == AGAIN { DO_PLAY } else { DO_QUIT }
+}
+
+/// 1234567 is 1,234,567.
+pub fn commas(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// Close the round: compare its score with the best so far, and keep it if it wins.
+pub fn finish(mut g: bloody.round.Game) -> Option<Record> {
+    g.menu.corrected = false
+    g.menu.praise = ""
+    if g.round.auto { g.menu.praise = "Played by the skeleton" }
+    let at = g.menu.list.at
+    let level = g.round.level
+    if g.round.auto || at >= g.menu.list.songs.len() { return .None }
+    let score = g.round.score.round()
+    let old: f64 = if level < g.menu.list.songs[at].top.len() { g.menu.list.songs[at].top[level] } else { -1.0 }
+    if g.round.dead || score <= old {
+        if old >= 0.0 { g.menu.praise = "Best ${commas(old.to_u64())}" }
+        return .None
+    }
+    g.menu.praise = "New best score"
+    let percent = g.round.percent().to_i64()
+    if level < g.menu.list.songs[at].top.len() { g.menu.list.songs[at].top[level] = score }
+    if level < g.menu.list.songs[at].best.len() { g.menu.list.songs[at].best[level] = percent }
+    .Some(Record { level: level, score: score, percent: percent })
+}
+
+/// Draw what belongs over screen 1 (playing), 2 (paused) or 3 (results).
+pub fn show(mut p: bloody.draw.Pen, mut g: bloody.round.Game, screen: u32, dt: f32) {
+    let v = g.view
+    if screen < 3 {
+        let ready = g.round.rage >= 0.5 && !g.round.raging
+        if ready != g.menu.ready {
+            g.menu.ready = ready
+            g.menu.fresh = false
+        }
+    }
+    g.menu.begin(dt)
+    if screen < 3 { display(mut p, mut g.menu, g.round, v, g.chart.length, g.rules.touch, screen == 1) }
+    if screen == 2 { paused(mut p, mut g.menu, v) }
+    if screen == 3 { results(mut p, mut g.menu, g.round, v, g.chart.length) }
+    g.menu.finish_frame(bloody.menu.Frame { x: 0.0, w: v.w, top: v.h * 0.02, end: v.h * 0.98 })
+}
+
+// ---------- while playing ----------
+
+/// Where the score and the bars go. `k` is their scale, `score` the inner edge
+/// of the score and `bars` the left edge of the bars, which are `w` wide.
+@derive(Copy)
+pub struct Spots { beside: bool, k: f32, top: f32, score: f32, bars: f32, w: f32 }
+
+/// Both sides of the neck, just under the edge of the stage, so the eyes don't
+/// have to travel. Without room there, the top corners.
+pub fn spots(v: bloody.draw.View) -> Spots {
+    let k = std.f32.clamp(v.h / 800.0, 1.0, 1.6)
+    let top = v.moon + v.r * 1.02 + 16.0 * k
+    // The neck widens downwards, so clear it at the lowest point.
+    let inner = bloody.draw.neck_edge(v, top + 104.0 * k) + 18.0 * k
+    let w = std.f32.min(260.0 * k, v.w / 2.0 - inner - 16.0)
+    if w >= 220.0 * k { return Spots { beside: true, k: k, top: top, score: v.cx - inner, bars: v.cx + inner, w: w } }
+    let slim = if v.narrow { v.w * 0.38 } else { std.f32.min(v.w * 0.3, 260.0) }
+    Spots { beside: false, k: 1.0, top: if v.narrow { 20.0 } else { 26.0 }, score: if v.narrow { 16.0 } else { 24.0 }, bars: v.w - slim - (if v.narrow { 70.0 } else { 84.0 }), w: slim }
+}
+
+priv fn meter(mut p: bloody.draw.Pen, x: f32, y: f32, w: f32, k: f32, gap: f32, name: str, full: f32, color: u32, rim: u32) {
+    p.slab(x, y, w, 30.0 * k, 6.0 * k, INK)
+    p.label(name, x + 8.0 * k, y + 15.0 * k, 18.0 * k, BONE, .Bold, .Left, gap)
+    let left = x + 8.0 * k + gap
+    let long = w - gap - 16.0 * k
+    p.save()
+    p.slab(left, y + 7.0 * k, long, 16.0 * k, 8.0 * k, RUST)
+    // The groove just drawn is still the path, so it can hold the filling.
+    p.clip()
+    p.rect(left, y + 7.0 * k, long * std.f32.clamp(full, 0.0, 1.0), 16.0 * k, color)
+    p.restore()
+    p.edge(left + k, y + 8.0 * k, long - 2.0 * k, 14.0 * k, 7.0 * k, rim, 2.0 * k, 0.0)
+}
+
+priv fn display(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, r: bloody.round.Round, v: bloody.draw.View, length: f32, touch: bool, live: bool) {
+    p.rect(0.0, 0.0, v.w, 8.0, INK)
+    p.rect(0.0, 0.0, v.w * std.f32.clamp(r.now / length, 0.0, 1.0), 8.0, BONE)
+    let at = spots(v)
+    let k = at.k
+    let big = if at.beside { 60.0 * k } else { std.f32.clamp(v.w * 0.05, 34.0, 60.0) }
+    p.label(commas(r.score.round().to_u64()), at.score, at.top + big / 2.0, big, BONE, .Gothic, if at.beside { .Right } else { .Left }, if at.beside { at.score - 8.0 } else { 0.0 })
+    let streak = "${r.multiplier()}× · ${r.streak} in a row${if r.auto { " · autoplay" } else { "" }}"
+    let long = m.measure(streak, 20.0 * k, true) + 20.0 * k
+    let x = if at.beside { at.score - long } else { at.score }
+    p.slab(x, at.top + big + 4.0 * k, long, 32.0 * k, 6.0 * k, INK)
+    p.label(streak, x + 10.0 * k, at.top + big + 20.0 * k, 20.0 * k, BONE, .Bold, .Left, 0.0)
+
+    let gap = if v.narrow { 48.0 } else { 60.0 * k }
+    let name = if !m.ready { "Rage" } else if touch { "Tap" } else { "Space" }
+    let low = at.top + 34.0 * k
+    meter(mut p, at.bars, at.top, at.w, k, gap, "Blood", r.blood, 0xFF4A4A, BONE)
+    meter(mut p, at.bars, low, at.w, k, gap, name, r.rage, BILE, if m.ready { BILE } else { BONE })
+
+    let px = v.w - 48.0 - (if v.narrow { 12.0 } else { 20.0 })
+    let py = if v.narrow { 18.0 } else { 24.0 }
+    p.slab(px, py, 48.0, 48.0, 6.0, if m.hover == PAUSE && live { 0x651C22 } else { INK })
+    p.rect(px + 18.0, py + 17.0, 4.0, 14.0, BONE)
+    p.rect(px + 26.0, py + 17.0, 4.0, 14.0, BONE)
+    if live {
+        let all = bloody.menu.Frame { x: 0.0, w: v.w, top: 0.0, end: v.h }
+        m.offer(all, bloody.menu.Control { id: RAGE, role: "button", label: "Blood rage", off: !m.ready, skip: true, x: at.bars, y: low, w: at.w, h: 30.0 * k })
+        m.offer(all, bloody.menu.Control { id: PAUSE, role: "button", label: "Pause", skip: true, x: px, y: py, w: 48.0, h: 48.0 })
+        m.say = ""
+    }
+}
+
+// ---------- boxes ----------
+
+/// Open a box `tall` pixels high in the middle of the page. It scrolls if it
+/// can't fit. Returns the room inside, and where to start drawing.
+priv fn open(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.View, tall: f32) -> (bloody.menu.Frame, f32) {
+    let w = std.f32.min(420.0, v.w * 0.92)
+    let h = std.f32.min(tall, v.h * 0.96)
+    let x = (v.w - w) / 2.0
+    let y = (v.h - h) / 2.0
+    m.slack = tall - h
+    m.scroll = std.f32.clamp(m.scroll, 0.0, m.slack)
+    p.slab(x, y, w, h, 10.0, INK)
+    p.save()
+    p.trace([(x, y), (x + w, y), (x + w, y + h), (x, y + h)])
+    p.clip()
+    bloody.menu.thumb(mut p, x + w - 8.0, y + 8.0, h - 16.0, m.scroll, m.slack)
+    (bloody.menu.Frame { x: x + 28.0, w: w - 56.0, top: y, end: y + h }, y + 28.0 - m.scroll)
+}
+
+priv fn button(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, f: bloody.menu.Frame, y: f32, id: u32, text: str, main: bool) -> f32 {
+    let h = if main { 56.0 } else { 46.0 }
+    let lit = m.hover == id
+    p.slab(f.x, y, f.w, h, 6.0, if main { if lit { 0xEA3038 } else { BLOOD } } else if lit { 0x651C22 } else { RUST })
+    p.label(text, f.x + f.w / 2.0, y + h / 2.0, if main { 24.0 } else { 18.0 }, if main { 0xFFFFFF } else { BONE }, .Bold, .Centre, f.w - 16.0)
+    m.offer(f, bloody.menu.Control { id: id, role: "button", label: text.clone(), x: f.x, y: y, w: f.w, h: h })
+    m.ring(mut p, id, f.x, y, f.w, h)
+    y + h + 10.0
+}
+
+priv fn paused(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.View) {
+    let (f, from) = open(mut p, mut m, v, 278.0)
+    p.label("Paused", v.w / 2.0, from + 22.0, 44.0, BONE, .Gothic, .Centre, f.w)
+    m.offer(f, bloody.menu.Control { id: TITLE, role: "heading", label: "Paused", x: f.x, y: from, w: f.w, h: 44.0 })
+    let y = button(mut p, mut m, f, from + 54.0, RESUME, "Resume", true)
+    y = button(mut p, mut m, f, y, RESTART, "Restart song", false)
+    button(mut p, mut m, f, y, QUIT, "Quit to setlist", false)
+    p.restore()
+    m.say = "Paused"
+}
+
+priv fn results(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, r: bloody.round.Round, v: bloody.draw.View, length: f32) {
+    let late = r.lateness()
+    let off = late.abs() >= 12.0
+    let fix = off && !m.corrected
+    let tall = 487.0 + (if m.praise.is_empty() { 0.0 } else { 35.0 }) + (if off { 35.0 } else { 0.0 }) + (if fix { 56.0 } else { 0.0 })
+    let (f, from) = open(mut p, mut m, v, tall)
+    let mid = v.w / 2.0
+    let names: Vec<str> = ["Easy", "Medium", "Hard", "Expert"]
+    let verdict = r.verdict()
+    let song = if m.list.at < m.list.songs.len() { m.list.songs[m.list.at].name.clone() } else { "" }
+    let far = if r.dead { ", ${(std.f32.clamp(r.now / length, 0.0, 1.0) * 100.0).round().to_u64()}% through" } else { "" }
+    // A long title gives way, so the level always shows.
+    let level = ", ${names[r.level]}$far"
+    let after = m.measure(level, 18.0, false)
+    let title = std.f32.min(m.measure(song, 18.0, false), f.w - after)
+    let y = from
+
+    p.label(verdict, mid, y + 22.0, 44.0, BONE, .Gothic, .Centre, f.w)
+    y += 54.0
+    p.label(song, mid - (title + after) / 2.0, y + 12.5, 18.0, BONE, .Regular, .Left, title + 1.0)
+    p.label(level, mid - (title + after) / 2.0 + title, y + 12.5, 18.0, BONE, .Regular, .Left, 0.0)
+    y += 35.0
+    let won = r.skulls()
+    for i in 0..5 { bloody.draw.skull(mut p, mid + (i.to_f32() - 2.0) * 64.0, y + 36.0, 25.5, if i < won { 0xE8262E } else { RUST }, 0.0) }
+    y += 83.0
+    let score = commas(r.score.round().to_u64())
+    p.label(score, mid, y + 29.0, 58.0, BONE, .Gothic, .Centre, f.w)
+    y += 68.0
+    if !m.praise.is_empty() {
+        p.label(m.praise, mid, y + 12.5, 18.0, BONE, .Regular, .Centre, f.w)
+        y += 35.0
+    }
+    let heads: Vec<str> = ["Hit", "Brutal", "Missed", "Streak"]
+    let facts: Vec<str> = ["${r.percent()}%", "${r.brutal}", "${r.misses}", "${r.longest}"]
+    let w = (f.w - 12.0) / 4.0
+    for i in 0..4 {
+        let x = f.x + i.to_f32() * (w + 4.0)
+        p.slab(x, y, w, 69.0, 6.0, SLAB)
+        p.label(heads[i], x + w / 2.0, y + 19.0, 16.0, DIM, .Regular, .Centre, w - 4.0)
+        p.label(facts[i], x + w / 2.0, y + 46.0, 22.0, BONE, .Bold, .Centre, w - 4.0)
+    }
+    y += 79.0
+    let habit = ""
+    if off {
+        habit = if m.corrected { "Timing offset is now ${m.set.offset.round().to_i64()} ms." } else { "You usually hit ${late.abs().to_u64()} ms ${if late > 0.0 { "late" } else { "early" }}." }
+        p.label(habit, mid, y + 12.5, 18.0, BONE, .Regular, .Centre, f.w)
+        y += 35.0
+    }
+    let summary = "$song$level. $won of 5 skulls. Score $score. ${m.praise}${if m.praise.is_empty() { "" } else { ". " }}Hit ${facts[0]}, ${facts[1]} brutal, ${facts[2]} missed, longest streak ${facts[3]}. $habit"
+    m.offer(f, bloody.menu.Control { id: TITLE, role: "heading", label: verdict.clone(), x: f.x, y: from, w: f.w, h: 44.0 })
+    m.offer(f, bloody.menu.Control { id: SUMMARY, role: "text", label: summary, x: f.x, y: from + 54.0, w: f.w, h: 200.0 })
+    if fix { y = button(mut p, mut m, f, y, FIX, "Correct my timing", false) }
+    y = button(mut p, mut m, f, y, AGAIN, "Play again", true)
+    button(mut p, mut m, f, y, BACK, "Back to setlist", false)
+    p.restore()
+    m.say = "$verdict. $score points. $habit"
+}
