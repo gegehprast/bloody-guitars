@@ -5,6 +5,7 @@ namespace bloody.draw
 
 const INK: u32 = 0x170507
 const BONE: u32 = 0xF3E3C6
+const VOLT: u32 = 0xD58CFF
 
 pub fn lane_color(lane: u64) -> u32 {
     match lane { 0 => 0x58B83C, 1 => 0xE8262E, 2 => 0xF4C52C, 3 => 0x3F90EA, _ => 0xF57F1E }
@@ -454,6 +455,11 @@ pub fn neck(mut p: Pen, v: View, r: bloody.round.Round, beats: [f32], rules: blo
             p.alpha(1.0)
         }
     }
+    for c in r.chains {
+        if r.notes[c.from].t - t > look { break }
+        if r.notes[c.to].t - t > front * look { chain_line(mut p, v, r, c, look, rules.calm) }
+    }
+    for f in r.finales { finale(mut p, v, r, f, look, rules.calm) }
     // Notes, far to near.
     let i = r.first
     while i < r.notes.len() && (r.notes[i].t - t) / look < far { i += 1 }
@@ -461,9 +467,139 @@ pub fn neck(mut p: Pen, v: View, r: bloody.round.Round, beats: [f32], rules: blo
         i -= 1
         note(mut p, v, r, r.notes[i], (r.notes[i].t - t) / look, look)
     }
+    for a in r.arcs { arc(mut p, v, a, t, rules.calm) }
     if !r.auto && !rules.touch {
         for l in 0..5 { p.label(keys[l], v.x(l.to_f32() + 0.5, -0.045), std.f32.min(v.h - 12.0, v.near + u * 0.85), std.f32.max(15.0, u * 0.42), BONE, .Bold, .Centre, 0.0) }
     }
+}
+
+// ---------- chains ----------
+
+/// A number from 0 to 1 that looks random but is the same for the same inputs.
+priv fn chance(i: u64, seed: f32) -> f32 {
+    let v = (i.to_f32() * 12.9898 + seed * 78.233).sin() * 43758.547
+    v - v.floor()
+}
+
+/// A straight ribbon, `w0` wide at one end and `w1` at the other.
+priv fn ribbon(mut p: Pen, a: (f32, f32), w0: f32, b: (f32, f32), w1: f32) {
+    let long = std.f32.max(std.f32.hypot(b.0 - a.0, b.1 - a.1), 0.01)
+    let nx = (a.1 - b.1) / long * 0.5
+    let ny = (b.0 - a.0) / long * 0.5
+    p.trace([(a.0 + nx * w0, a.1 + ny * w0), (b.0 + nx * w1, b.1 + ny * w1), (b.0 - nx * w1, b.1 - ny * w1), (a.0 - nx * w0, a.1 - ny * w0)])
+    p.close()
+}
+
+/// Lightning between two points. It jumps to a new path 20 times a second.
+priv fn bolt(mut p: Pen, a: (f32, f32), b: (f32, f32), jag: f32, lift: f32, seed: f32, w: f32, color: u32) {
+    let nx = b.1 - a.1
+    let ny = a.0 - b.0
+    let long = std.f32.max(std.f32.hypot(nx, ny), 0.01)
+    let points: Vec<(f32, f32)> = []
+    for i in 0..9 {
+        let q = i.to_f32() / 8.0
+        let off = if i == 0 || i == 8 { 0.0 } else { (chance(i, seed) - 0.5) * 2.0 * jag / long }
+        points.push((std.f32.lerp(a.0, b.0, q) + nx * off, std.f32.lerp(a.1, b.1, q) + ny * off - lift * (q * std.f32.PI).sin()))
+    }
+    p.trace(points)
+    p.line(color, w)
+}
+
+/// The line through a chain: a thread in the lane colours while it waits,
+/// lightning from the frets to the next note once it is being played.
+priv fn chain_line(mut p: Pen, v: View, r: bloody.round.Round, c: bloody.round.Chain, look: f32, calm: bool) {
+    let u = v.half / 5.0
+    let flicker = (r.now * 20.0).floor()
+    for i in c.from..c.to {
+        let a = r.notes[i]
+        let b = r.notes[i + 1]
+        let za = (a.t - r.now) / look
+        let zb = (b.t - r.now) / look
+        if za >= 1.0 { break }
+        let lit = a.mark == .Hit && b.mark == .Waiting && !c.broken
+        let near = std.f32.max(za, if lit { 0.0 } else { -0.075 })
+        let far = std.f32.min(zb, 1.0)
+        if far <= near || b.mark == .Hit { continue }
+        let slope = (b.lane.to_f32() - a.lane.to_f32()) / (zb - za)
+        let from = (v.x(a.lane.to_f32() + 0.5 + slope * (near - za), near), v.y(near))
+        let to = (v.x(a.lane.to_f32() + 0.5 + slope * (far - za), far), v.y(far))
+        let wide = u * v.k(near)
+        let slim = u * v.k(far)
+        let shown = std.f32.clamp((1.0 - near) * 8.0, 0.0, 1.0)
+        if c.broken {
+            p.alpha(shown * 0.4)
+            ribbon(mut p, from, wide * 0.1, to, slim * 0.1)
+            p.fill(0x5B3A35)
+            continue
+        }
+        p.alpha(shown * 0.6)
+        ribbon(mut p, from, wide * 0.42, to, slim * 0.42)
+        p.fill(INK)
+        p.alpha(shown)
+        ribbon(mut p, from, wide * 0.27, to, slim * 0.27)
+        if !lit {
+            p.fade(from.0, from.1, to.0, to.1, lane_color(a.lane), lane_color(b.lane))
+            continue
+        }
+        p.fill(VOLT)
+        if !calm {
+            p.alpha(0.55)
+            bolt(mut p, from, to, wide * 0.3, 0.0, flicker + 0.5, wide * 0.1, VOLT)
+            p.alpha(1.0)
+            bolt(mut p, from, to, wide * 0.17, 0.0, flicker, wide * 0.06, 0xFFFFFF)
+        }
+        // A spark rides the line across the frets to where the next note lands.
+        if za <= 0.0 {
+            p.alpha(0.4)
+            p.blob(from.0, from.1, u * 0.44, u * 0.3, 0.0, VOLT)
+            p.alpha(1.0)
+            p.blob(from.0, from.1, u * 0.2, u * 0.15, 0.0, 0xFFFFFF)
+        }
+    }
+    p.alpha(1.0)
+}
+
+/// Lightning leaping from the last fret to the one just hit.
+priv fn arc(mut p: Pen, v: View, a: bloody.round.Arc, t: f32, calm: bool) {
+    let u = v.half / 5.0
+    let from = (v.x(a.a.to_f32() + 0.5, 0.0), v.near)
+    let to = (v.x(a.b.to_f32() + 0.5, 0.0), v.near)
+    let seed = (t * 20.0).floor()
+    let jag = if calm { 0.0 } else { u * 0.22 }
+    p.alpha(a.life * 0.5)
+    bolt(mut p, from, to, jag, u * 0.6, seed + 0.3, u * 0.24, VOLT)
+    p.alpha(a.life)
+    bolt(mut p, from, to, jag, u * 0.6, seed, u * 0.09, 0xFFFFFF)
+    // A shock ring round the fret.
+    let grow = if calm { 0.0 } else { 1.0 - a.life }
+    p.path()
+    p.oval(to.0, to.1, u * (0.8 + grow * 0.9), u * (0.42 + grow * 0.5), 0.0)
+    p.line(VOLT, u * 0.12 * a.life)
+    p.alpha(1.0)
+}
+
+/// A finished chain: its whole shape, drawn in lightning, flies to the stage.
+priv fn finale(mut p: Pen, v: View, r: bloody.round.Round, f: bloody.round.Finale, look: f32, calm: bool) {
+    let c = r.chains[f.chain]
+    let u = v.half / 5.0
+    let up = if calm { 0.0 } else { (1.0 - f.life) * (1.0 - f.life * 0.65) * 0.9 }
+    let seed = (r.now * 20.0).floor()
+    for i in c.from..c.to {
+        let a = r.notes[i]
+        let b = r.notes[i + 1]
+        let za = up + (a.t - r.notes[c.from].t) / look * 0.6
+        let zb = up + (b.t - r.notes[c.from].t) / look * 0.6
+        if zb > 1.0 { break }
+        let from = (v.x(a.lane.to_f32() + 0.5, za), v.y(za))
+        let to = (v.x(b.lane.to_f32() + 0.5, zb), v.y(zb))
+        let k = u * v.k(za)
+        let jag = if calm { 0.0 } else { k * 0.2 }
+        p.alpha(f.life * 0.45)
+        bolt(mut p, from, to, jag, 0.0, seed + i.to_f32() + 0.4, k * 0.42, VOLT)
+        p.alpha(f.life)
+        bolt(mut p, from, to, jag, 0.0, seed + i.to_f32(), k * 0.13, 0xFFFFFF)
+    }
+    p.alpha(1.0)
 }
 
 priv fn note(mut p: Pen, v: View, r: bloody.round.Round, n: bloody.round.Live, z: f32, look: f32) {

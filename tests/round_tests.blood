@@ -93,3 +93,51 @@ test "a pressed string lights fast and fades slowly" {
     for _ in 0..90 { r.shimmer(1.0 / 60.0) }
     assert r.glow[2] < 0.01 && r.pulse[2] == 1.0
 }
+
+// Lanes played at an even pace, as one letter each.
+priv fn shapes(lanes: str, gap: f32) -> str {
+    let r = bloody.round.start(song([(1.0 + i.to_f32() * gap, (lanes.byte(i) - 48).to_u64(), 0.0) for i in 0..lanes.len()]), 0, false)
+    let out = ""
+    for c in r.chains { out.push(match c.shape { .Zig => "/", .Zag => "L", .ZigZag => "Z" }) }
+    out
+}
+
+test "steps across three lanes make a chain" {
+    assert shapes("012", 0.3) == "/"
+    assert shapes("432", 0.3) == "L"
+    assert shapes("01210", 0.3) == "Z"
+    assert shapes("0123", 0.3) == "/"
+    // Two lanes, a repeat, a jump, or too slow.
+    for lanes in ["01", "0101", "0112", "024"] { assert shapes(lanes, 0.3) == "" }
+    assert shapes("012", 0.9) == ""
+    // Two shapes with a jump between.
+    assert shapes("012432", 0.3) == "/L"
+}
+
+test "chords and uneven notes make no chain" {
+    let chord = bloody.round.start(song([(1.0, 0, 0.0), (1.3, 1, 0.0), (1.3, 3, 0.0), (1.6, 2, 0.0)]), 0, false)
+    assert chord.chains.len() == 0
+    let uneven = bloody.round.start(song([(1.0, 0, 0.0), (1.2, 1, 0.0), (1.8, 2, 0.0)]), 0, false)
+    assert uneven.chains.len() == 0
+}
+
+test "playing a chain through strikes lightning, a miss breaks it" {
+    let rules = bloody.round.Rules {}
+    let r = bloody.round.start(song([(1.0, 0, 0.0), (1.3, 1, 0.0), (1.6, 2, 0.0), (3.0, 2, 0.0), (3.3, 1, 0.0), (3.6, 0, 0.0)]), 0, false)
+    assert r.chains.len() == 2
+    r.press(0, 1.0, rules)
+    assert r.arcs.len() == 0
+    r.press(1, 1.3, rules)
+    assert r.arcs.len() == 1 && r.finales.len() == 0
+    r.press(2, 1.6, rules)
+    assert r.arcs.len() == 2 && r.finales.len() == 1 && r.word == "Zig!"
+    // The effect is only for show: three hits, three hundred points.
+    assert r.score == 300.0
+    for _ in 0..90 { r.shimmer(1.0 / 60.0) }
+    assert r.arcs.len() == 0 && r.finales.len() == 0
+    for l in 0..5 { r.release(l) }
+    r.press(2, 3.0, rules)
+    r.tick(3.5, 10.0, rules)
+    r.press(0, 3.6, rules)
+    assert r.chains[1].broken && r.finales.len() == 0 && r.arcs.len() == 0
+}

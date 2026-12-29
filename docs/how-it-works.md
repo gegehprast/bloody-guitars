@@ -73,6 +73,8 @@ In tap mode, pressing the key plays the note. In strum mode you hold the right k
 
 **Blood** is your health. It starts at 70%, rises with each hit and falls with each miss, faster on harder levels. At zero the round ends, unless failing is turned off. A stray press also costs a little, but not when no note is near.
 
+**Chains.** When single notes step from lane to neighbouring lane at an even pace, across at least three lanes, a line joins them: a *zig* runs right, a *zag* runs left, and a *zig-zag* does both. Hitting them sends lightning along the line, and finishing the shape without a miss sends it flying up the neck. This is only for show and doesn't change the score. `find_chains` in `src/round.blood` finds them.
+
 **Rage.** Hitting every note of a bone-white phrase fills a quarter of the rage bar. From half full you can unleash it to double the multiplier. A full bar lasts 16 seconds.
 
 ## Drawing a frame
@@ -85,6 +87,7 @@ Things that don't change every frame (the backdrop, crowd rows and skull notes) 
 
 - `neck` draws the lanes and notes in perspective. A note's distance is the time left until it is due.
 - `string_light` draws the beam on a pressed string.
+- `chain_line`, `arc` and `finale` draw the lines and lightning of a chain.
 - `dance` chooses the skeleton's pose from the beat, how busy the song is, misses and rage.
 - `fans` moves the crowd.
 
@@ -132,6 +135,7 @@ Everything stays in the browser. Added songs go in IndexedDB. Settings and best 
 | Timing windows | `WINDOW`, `GOOD` and `BRUTAL` in `src/round.blood` |
 | Points and blood | `Round.hit` and `Round.lose` in `src/round.blood` |
 | The skeleton's moves | `dance` and `guitarist` in `src/draw.blood` |
+| Which notes are joined into zig-zags | `find_chains` in `src/round.blood` |
 | The string lights | `string_light` in `src/draw.blood`, `Round.shimmer` in `src/round.blood` |
 | The built-in song | `src/band.blood` |
 | The menu | `src/menu.blood` |
