@@ -78,3 +78,7 @@ For a full explanation, see [How Bloody Guitars works](docs/how-it-works.md).
 - `web/host.js`: what a browser only gives JavaScript: files, audio output, input events, storage, invisible controls for the keyboard and screen readers, and replaying the drawing list.
 
 The drawing codes in `Pen` (`src/draw.blood`) and `replay` (`web/host.js`) must stay in step.
+
+## License
+
+[MIT](LICENSE)
