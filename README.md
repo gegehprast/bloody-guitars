@@ -15,13 +15,16 @@ Needs Blood 0.0.26, Clang and `wasm-ld`.
 
 ## Layout
 
+For a full explanation, see [How Bloody Guitars works](docs/how-it-works.md).
+
 - `src/chart.blood`: audio samples to notes. Onsets, tempo, beats, pitch, then frets. Tune difficulty in `levels()`.
 - `src/fft.blood`: the Fourier transform behind it.
 - `src/band.blood`: synthesises the built-in song.
 - `src/round.blood`: judging, scoring, blood, rage and holds.
 - `src/draw.blood`: all artwork, and how the guitarist (`dance`) and the crowd (`fans`) move, recorded as a list of canvas operations.
+- `src/menu.blood`: the menu: settings, setlist, layout and artwork.
 - `src/web.blood`: the functions exported to the page.
 - `tests/`: one test file per module, run by `blood test`.
-- `web/host.js`: what a browser only gives JavaScript: files, audio output, input events, storage, the menu, and replaying the drawing list.
+- `web/host.js`: what a browser only gives JavaScript: files, audio output, input events, storage, the score and results boxes, and replaying the drawing list.
 
 The drawing codes in `Pen` (`src/draw.blood`) and `replay` (`web/host.js`) must stay in step.

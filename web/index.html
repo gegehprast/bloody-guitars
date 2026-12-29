@@ -11,38 +11,10 @@
 <body data-screen="menu">
 <canvas id="stage" aria-label="Game stage"></canvas>
 
-<main id="menu">
-  <header>
-    <h1>Bloody Guitars</h1>
-    <p>Add any MP3 and play it. Notes are carved from the music on your device; nothing is uploaded.</p>
-  </header>
-  <label id="add" for="file"><b>Add MP3s</b><span>or drop files anywhere</span></label>
-  <input id="file" type="file" accept="audio/*,.mp3" multiple>
-  <p id="notice" role="alert" hidden></p>
-  <ul id="songs" aria-label="Setlist"></ul>
-  <section id="pick" aria-live="polite">
-    <div id="facts"><span id="status"></span><svg id="shape" viewBox="0 0 80 20" preserveAspectRatio="none" aria-hidden="true"></svg></div>
-    <div id="levels" role="radiogroup" aria-label="Difficulty"></div>
-    <button id="play" class="main" disabled>Play</button>
-  </section>
-  <details id="options">
-    <summary>Controls and settings</summary>
-    <div class="grid">
-      <fieldset><legend>Style</legend>
-        <label><input type="radio" name="mode" id="mode-tap" value="tap"> Tap: press the fret on time</label>
-        <label><input type="radio" name="mode" id="mode-strum" value="strum"> Strum: hold frets, then Enter or an up/down arrow</label>
-      </fieldset>
-      <fieldset><legend>Fret keys (click one, then press a key)</legend><div id="keys"></div></fieldset>
-      <label for="speed">Note speed <output id="speed-out"></output><input id="speed" type="range" min="0.6" max="2" step="0.1"></label>
-      <label for="offset">Timing offset <output id="offset-out"></output><input id="offset" type="range" min="-200" max="300" step="5"></label>
-      <label for="music">Music volume <output id="music-out"></output><input id="music" type="range" min="0" max="1" step="0.05"></label>
-      <label for="effects">Effects volume <output id="effects-out"></output><input id="effects" type="range" min="0" max="1" step="0.05"></label>
-      <label><input type="checkbox" id="nofail"> No fail: play on at zero blood</label>
-      <label><input type="checkbox" id="auto"> Let the skeleton play (no score saved)</label>
-    </div>
-    <p>Hit every bone-white skull in a run to earn rage. At half full, Space doubles your score. Esc pauses. Raise the offset if you keep hitting late.</p>
-  </details>
-</main>
+<!-- Blood draws the menu on the canvas. This holds an invisible control over each part of it. -->
+<main id="menu"></main>
+<p id="said" role="status"></p>
+<input id="file" type="file" accept="audio/*,.mp3" multiple hidden>
 
 <div id="hud" aria-hidden="true">
   <div class="left"><strong id="score">0</strong><span id="streak"></span></div>

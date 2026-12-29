@@ -3,48 +3,21 @@
 html,body{height:100%}
 body{margin:0;color-scheme:dark;background:#a3141b;color:var(--bone);font:500 18px/1.4 "Barlow Condensed","Arial Narrow",sans-serif;overflow:hidden}
 [hidden]{display:none!important}
-h1,h2,#score,#final{font-family:"New Rocker","Old English Text MT",serif;font-weight:400;line-height:1;margin:0}
-h1{font-size:clamp(42px,5vw,64px)}h2{font-size:44px}p{margin:0}
+h2,#score,#final{font-family:"New Rocker","Old English Text MT",serif;font-weight:400;line-height:1;margin:0}
+h2{font-size:44px}p{margin:0}
 #stage{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
-button,summary,label[for=file]{cursor:pointer}
+button{cursor:pointer}
 button{font:inherit;font-weight:700;color:var(--bone);background:#4a151a;border:0;border-radius:6px;min-height:46px;padding:8px 18px}
 button:hover{background:#651c22}
 .main{background:var(--blood);color:#fff;font-size:24px;min-height:56px}.main:hover{background:#ea3038}
-.main:disabled{background:#4a151a;color:var(--dim);cursor:default}
 :focus-visible{outline:3px solid var(--bile);outline-offset:2px}
 
-#menu{position:fixed;inset:0 auto 0 0;width:min(500px,54vw);background:var(--ink);padding:28px 28px 40px;overflow-y:auto;display:flex;flex-direction:column;gap:16px;scrollbar-color:#651c22 var(--ink)}
-#menu>*{flex:none}
-#menu header p{color:var(--dim);margin-top:10px;max-width:42ch}
-#file{position:absolute;opacity:0;width:1px;height:1px}
-#add{display:flex;flex-wrap:wrap;gap:0 10px;align-items:baseline;justify-content:center;background:var(--bone);color:var(--ink);border-radius:6px;padding:14px;font-size:20px}
-#add:hover{background:#fff}#file:focus-visible+*,#add:has(+#file:focus-visible){outline:3px solid var(--bile);outline-offset:2px}
-.drop #menu{outline:6px dashed var(--bile);outline-offset:-10px}
-#notice{background:var(--bile);color:var(--ink);border-radius:6px;padding:10px 14px}
-#songs{list-style:none;margin:0;padding:0;display:grid;gap:4px;max-height:270px;overflow-y:auto}
-#songs li{display:flex;border-radius:6px;background:var(--slab)}
-#songs li.on{background:#7c161c}
-#songs button{background:none;border-radius:6px;outline-offset:-3px}
-#songs .song{flex:1;text-align:start;display:grid;line-height:1.2;padding:9px 14px}
-#songs .song b,#songs .song span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#songs .song span{font-weight:500;font-size:16px;color:#e0bfa9}
-#songs .cut{font-size:24px;width:46px;padding:0;color:#e0bfa9}#songs .cut:hover{color:#fff}
-#pick{display:grid;gap:12px}
-#facts{display:flex;gap:14px;align-items:center;min-height:30px}
-#status{flex:none}#shape{flex:1;height:28px}#shape path{fill:var(--blood)}
-#levels{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
-#levels button{display:grid;line-height:1.15;padding:8px 2px;background:var(--slab)}
-#levels button span{font-weight:500;font-size:15px;color:#e0bfa9}
-#levels [aria-checked=true]{background:var(--bone);color:var(--ink)}#levels [aria-checked=true] span{color:#5a2a22}
-summary{min-height:44px;display:flex;align-items:center;font-weight:700;text-decoration:underline;text-underline-offset:4px}
-.grid{display:grid;gap:14px;padding-block:6px 14px}
-.grid>label:has([type=range]){display:grid;grid-template-columns:1fr auto}
-.grid [type=range]{grid-column:1/-1;width:100%;height:32px;margin:0}
-input{accent-color:var(--blood)}[type=radio],[type=checkbox]{width:20px;height:20px;vertical-align:-4px;margin:0 6px 0 0}
-fieldset{border:0;padding:0;margin:0}legend{padding:0;font-weight:700;margin-bottom:4px}fieldset label{display:block;padding:6px 0}
-#keys{display:flex;gap:6px}#keys button{flex:1;padding:4px;color:var(--ink);border-bottom:4px solid #0005}
-#keys .wait{outline:3px solid #fff}
-details p{color:var(--dim)}
+/* Blood draws the menu; these are the invisible controls over it. */
+#menu{position:fixed;inset:0;overflow:clip;opacity:0;touch-action:none;user-select:none}
+#menu>*{position:absolute;margin:0;padding:0;min-height:0;font-size:12px;overflow:hidden;touch-action:none}
+#menu>h1,#menu>p{pointer-events:none}
+#menu>input{cursor:pointer}
+#said{position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 
 #hud,.sheet{display:none}
 [data-screen=play] #menu,[data-screen=paused] #menu,[data-screen=results] #menu{display:none}
@@ -68,7 +41,6 @@ details p{color:var(--dim)}
 #stats{display:grid;grid-template-columns:repeat(4,1fr);margin:0;gap:4px}#stats div{background:var(--slab);padding:8px 2px;border-radius:6px}
 dt{color:var(--dim);font-size:16px}dd{margin:0;font-weight:700;font-size:22px}
 @media(max-width:640px){
-  #menu{inset:32% 0 0;width:auto;padding:18px 16px 32px}
   #hud .left{left:16px;top:20px}#hud .right{right:70px;top:20px;width:38vw}#pause{right:12px;top:18px}
   .meter{grid-template-columns:44px 1fr;gap:4px}
 }

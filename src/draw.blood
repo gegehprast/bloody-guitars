@@ -10,6 +10,12 @@ pub fn lane_color(lane: u64) -> u32 {
     match lane { 0 => 0x58B83C, 1 => 0xE8262E, 2 => 0xF4C52C, 3 => 0x3F90EA, _ => 0xF57F1E }
 }
 
+@derive(Copy, Eq)
+pub enum Face { Regular, Bold, Gothic }
+
+@derive(Copy, Eq)
+pub enum Side { Left, Centre, Right }
+
 pub struct Pen { out: Vec<f32> }
 
 // Operation codes. web/host.js replays the same list.
@@ -41,7 +47,16 @@ fn Pen.words(mut p: Pen, text: str, x: f32, y: f32, size: f32, color: u32) {
     p.op(19.0, [x, y, size, color.to_f32(), text.len().to_f32()])
     for i in 0..text.len() { p.out.push(text.byte(i).to_f32()) }
 }
-fn Pen.key(mut p: Pen, lane: u64, x: f32, y: f32, size: f32) { p.op(20.0, [lane.to_f32(), x, y, size, BONE.to_f32()]) }
+/// A line of plain text, cut short with "…" past `most` pixels (0 for no limit).
+fn Pen.label(mut p: Pen, text: str, x: f32, y: f32, size: f32, color: u32, face: Face, side: Side, most: f32) {
+    let f = match face { .Regular => 0.0, .Bold => 1.0, .Gothic => 2.0 }
+    let s = match side { .Left => 0.0, .Centre => 1.0, .Right => 2.0 }
+    p.op(20.0, [x, y, size, color.to_f32(), f, s, std.f32.max(most, 0.0), text.len().to_f32()])
+    for i in 0..text.len() { p.out.push(text.byte(i).to_f32()) }
+}
+/// A filled box with round corners, and the outline of one, dashed if `dash` is above 0.
+fn Pen.slab(mut p: Pen, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) { p.op(24.0, [x, y, w, h, r, color.to_f32()]) }
+fn Pen.edge(mut p: Pen, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32, width: f32, dash: f32) { p.op(25.0, [x, y, w, h, r, color.to_f32(), width, dash]) }
 fn Pen.stamp(mut p: Pen, sprite: u64, x: f32, y: f32, w: f32) { p.op(21.0, [sprite.to_f32(), x, y, w]) }
 fn Pen.layer(mut p: Pen, layer: u64, x: f32, y: f32) { p.op(22.0, [layer.to_f32(), x, y]) }
 
@@ -400,7 +415,7 @@ priv fn string_light(mut p: Pen, v: View, r: bloody.round.Round, l: u64, calm: b
     p.alpha(1.0)
 }
 
-pub fn neck(mut p: Pen, v: View, r: bloody.round.Round, beats: [f32], rules: bloody.round.Rules) {
+pub fn neck(mut p: Pen, v: View, r: bloody.round.Round, beats: [f32], rules: bloody.round.Rules, keys: [str]) {
     let far: f32 = 1.0
     let front: f32 = -0.075
     let look = 1.9 / rules.speed
@@ -444,7 +459,7 @@ pub fn neck(mut p: Pen, v: View, r: bloody.round.Round, beats: [f32], rules: blo
         note(mut p, v, r, r.notes[i], (r.notes[i].t - t) / look, look)
     }
     if !r.auto && !rules.touch {
-        for l in 0..5 { p.key(l, v.x(l.to_f32() + 0.5, -0.045), std.f32.min(v.h - 12.0, v.near + u * 0.85), std.f32.max(15.0, u * 0.42)) }
+        for l in 0..5 { p.label(keys[l], v.x(l.to_f32() + 0.5, -0.045), std.f32.min(v.h - 12.0, v.near + u * 0.85), std.f32.max(15.0, u * 0.42), BONE, .Bold, .Centre, 0.0) }
     }
 }
 
@@ -650,9 +665,12 @@ pub fn frame(mut p: Pen, mut g: bloody.round.Game, screen: u32, clock: f32, dt: 
     p.layer(0, 0.0, 0.0)
     guitarist(mut p, v.cx, v.moon + v.r * 1.06, v.size, pose)
     if !(v.menu && v.narrow) { fans(mut p, mut g, clock) }
-    if v.menu { return }
+    if v.menu {
+        g.menu.show(mut p, v, g.chart, dt)
+        return
+    }
     if g.live {
-        neck(mut p, v, g.round, g.chart.beats, g.rules)
+        neck(mut p, v, g.round, g.chart.beats, g.rules, g.menu.key_names())
         for s in g.sparks {
             p.alpha(s.life * 2.0)
             p.disc(s.x, s.y, s.r, s.color)

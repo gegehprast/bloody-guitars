@@ -1,10 +1,10 @@
 // The thin layer between the browser and Blood. The game itself (note charts,
-// the house band, rules, scoring, artwork) is in ../src and runs as WebAssembly.
-// This file only does what a browser keeps for JavaScript: files, audio output,
-// input events, storage, the menu, and replaying Blood's drawing list on canvas.
+// the house band, rules, scoring, artwork, the menu) is in ../src and runs as
+// WebAssembly. This file only does what a browser keeps for JavaScript: files,
+// audio output, input events, storage, and replaying Blood's drawing list on canvas.
 {
 const $ = id => document.getElementById(id);
-const LEVEL_NAMES = ['Easy', 'Medium', 'Hard', 'Expert'], LANES = ['#58b83c', '#e8262e', '#f4c52c', '#3f90ea', '#f57f1e'];
+const LEVEL_NAMES = ['Easy', 'Medium', 'Hard', 'Expert'];
 const SCREENS = { menu: 0, play: 1, paused: 2, results: 3 }, LEAD = 3;
 const calm = matchMedia('(prefers-reduced-motion: reduce)'), coarse = matchMedia('(pointer: coarse)');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -27,18 +27,25 @@ const readStatus = () => {
   const [score, streak, times, blood_, rage, raging, progress, percent, brutal, misses, longest, skulls, late, dead, level, auto] = blood.view(page, 16);
   return { score, streak, times, blood: blood_, rage, raging, progress, percent, brutal, misses, longest, skulls, late, dead, level, auto };
 };
-const sendRules = () => B.bg_rules(game, set.mode === 'strum', set.nofail, calm.matches, coarse.matches, set.speed);
+const sendDevice = () => B.bg_device(game, calm.matches, coarse.matches);
+
+// Text goes to Blood as UTF-8 and comes back the same way.
+function tell(call, text, ...first) {
+  const bytes = new TextEncoder().encode(text), p = B.blood_alloc(bytes.length + 1, 16) >>> 0;
+  new Uint8Array(B.memory.buffer, p, bytes.length).set(bytes);
+  try { return call(game, ...first, p, bytes.length); } finally { B.blood_free(p, bytes.length + 1); }
+}
+const ask = call => { const n = call(game, page, ROOM * 4); return new TextDecoder().decode(new Uint8Array(B.memory.buffer, page, n)); };
 
 // ---------- saved settings ----------
 const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
-const set = Object.assign({
-  mode: 'tap', speed: 1, offset: 0, music: 0.8, effects: 0.5, nofail: false, auto: false, level: 1, song: 'demo',
-  keys: { tap: ['KeyA', 'KeyS', 'KeyJ', 'KeyK', 'KeyL'], strum: ['KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG'] },
-}, read('bg-settings', {}));
+// Blood owns the settings; `set` is this file's copy.
+let set;
+if (read('bg-settings')) tell(B.bg_menu_restore, JSON.stringify(read('bg-settings')));
+const save = () => { set = JSON.parse(ask(B.bg_menu_saved)); write('bg-settings', set); };
 const bests = read('bg-bests', {});
-const save = () => write('bg-settings', set);
-const keyName = code => code.replace(/^(Key|Digit|Numpad|Arrow)/, '').replace('Semicolon', ';').replace('Comma', ',').replace('Period', '.').replace('Slash', '/').replace('Quote', "'").slice(0, 6);
+save();
 
 // ---------- song storage (this browser only) ----------
 const db = new Promise((ok, no) => { const r = indexedDB.open('bloody-guitars', 1); r.onupgradeneeded = () => r.result.createObjectStore('songs', { keyPath: 'id' }); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
@@ -69,10 +76,11 @@ function readTag(buf) {
   return out;
 }
 
-function notice(text) { $('notice').textContent = text; $('notice').hidden = !text; }
+const NOTICE = { none: 0, skipped: 1, unreadable: 2, unkept: 3 }, STAGE = { reading: 0, carving: 1, failed: 4 };
+const notice = (kind, names = '') => tell(B.bg_menu_tell, names, NOTICE[kind]);
 
 async function addFiles(files) {
-  notice('');
+  notice('none');
   let last = null; const bad = [];
   for (const file of files) {
     if (!/^audio\//.test(file.type) && !/\.(mp3|wav|ogg|flac|m4a|aac|opus)$/i.test(file.name)) { bad.push(file.name); continue; }
@@ -81,16 +89,16 @@ async function addFiles(files) {
       let tag = {}; try { tag = readTag(data); } catch {}
       const song = { id: file.name + ':' + file.size, name: tag.name || file.name.replace(/\.[^.]+$/, ''), artist: tag.artist || '', added: Date.now(), file: new Blob([data], { type: file.type }) };
       songs = songs.filter(s => s.id !== song.id).concat(song); last = song;
-      store('readwrite', s => s.put(song)).catch(() => notice('This browser would not store the song, so it will be gone after a reload.'));
+      store('readwrite', s => s.put(song)).catch(() => notice('unkept'));
     } catch { bad.push(file.name); }
   }
-  if (bad.length) notice(`Skipped ${bad.join(', ')}: not a readable audio file.`);
+  if (bad.length) notice('skipped', bad.join(', '));
   listSongs();
   if (last) choose(last.id);
 }
 
 // ---------- choosing and analysing ----------
-let current = null, job = 0, chart = null, buffer = null;
+let current = null, job = 0, buffer = null;
 
 // Heavy Blood calls run in a worker with its own copy of the module.
 function inWorker(work, transfer) {
@@ -117,9 +125,9 @@ onmessage = ({ data }) => {
 }
 
 async function choose(id) {
-  const song = songs.find(s => s.id === id) || songs[0], mine = ++job;
-  current = song; set.song = song.id; save();
-  chart = buffer = null; listSongs(); showPick('Reading the song…');
+  const song = songs.find(s => s.id === id) || songs.find(s => s.id === 'demo'), mine = ++job;
+  current = song; tell(B.bg_menu_song, song.id); save();
+  buffer = null; listSongs(); B.bg_menu_stage(game, STAGE.reading);
   try {
     let audio, made;
     if (song.id === 'demo') {
@@ -129,7 +137,7 @@ async function choose(id) {
     } else {
       audio = await new OfflineAudioContext(2, 1, 44100).decodeAudioData(await song.file.arrayBuffer());
       if (mine !== job) return;
-      showPick('Carving notes…');
+      B.bg_menu_stage(game, STAGE.carving);
       const samples = new Float32Array(audio.length), n = audio.numberOfChannels;
       for (let ch = 0; ch < n; ch++) { const d = audio.getChannelData(ch); for (let i = 0; i < d.length; i++) samples[i] += d[i] / n; }
       made = await inWorker({ samples, rate: audio.sampleRate }, [samples.buffer]);
@@ -137,66 +145,90 @@ async function choose(id) {
     if (mine !== job) return;
     const d = made.chart, p = blood.lend(d.length);
     blood.view(p, d.length).set(d); B.bg_load(game, p, d.length); B.blood_free(p, d.length * 4);
-    if (!d[3] && !d[4] && !d[5] && !d[6]) { showPick('No notes found: this recording seems to be silent.'); return; }
-    buffer = audio; chart = { length: d[0], bpm: d[1], counts: [...d.subarray(3, 7)], shape: [...d.subarray(7, 87)] };
-    showPick();
+    if (!d[3] && !d[4] && !d[5] && !d[6]) { return; }
+    buffer = audio;
   } catch (err) {
     if (mine !== job) return;
     console.error(err);
-    if (song.id === 'demo') { showPick('This browser could not prepare the song.'); return; }
+    if (song.id === 'demo') { B.bg_menu_stage(game, STAGE.failed); return; }
     // Unplayable, so keep it out of the setlist.
     songs = songs.filter(s => s !== song); store('readwrite', s => s.delete(song.id)).catch(() => {});
-    notice(`Could not read ${song.name}. The file may be damaged or protected.`); choose('demo');
+    notice('unreadable', song.name); choose('demo');
   }
 }
 
-const mins = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-function showPick(message) {
-  $('status').textContent = message || `${mins(chart.length)}, about ${chart.bpm} bpm`;
-  $('shape').innerHTML = message ? '' : `<path d="M0 20${chart.shape.map((v, i) => `L${i} ${20 - v * 19}`).join('')}L80 20Z"/>`;
-  $('play').disabled = !!message;
-  LEVEL_NAMES.forEach((name, i) => {
-    const b = $('levels').children[i], best = bests[current.id + ':' + i];
-    b.setAttribute('aria-checked', i === set.level); b.tabIndex = i === set.level ? 0 : -1;
-    b.lastChild.textContent = best ? `best ${best.percent}%` : message ? '…' : `${chart.counts[i]} notes`;
-  });
-}
-$('levels').innerHTML = LEVEL_NAMES.map((n, i) => `<button role="radio" id="level-${i}"><b>${n}</b><span></span></button>`).join('');
-const pickLevel = i => { set.level = i; save(); showPick(chart ? '' : $('status').textContent); };
-$('levels').onclick = e => { const b = e.target.closest('button'); if (b) pickLevel([...$('levels').children].indexOf(b)); };
-$('levels').onkeydown = e => { const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.code]; if (d) { e.preventDefault(); pickLevel((set.level + d + 4) % 4); $('level-' + set.level).focus(); } };
-
+// The setlist as Blood shows it: newest first, the house band last.
+const row = () => songs.sort((a, b) => b.added - a.added);
 function listSongs() {
-  $('songs').replaceChildren(...songs.slice().sort((a, b) => b.added - a.added).map(s => {
-    const li = document.createElement('li'), b = document.createElement('button'), t = document.createElement('b'), a = document.createElement('span');
-    li.className = s === current ? 'on' : ''; b.className = 'song'; t.textContent = s.name; a.textContent = s.artist || 'Unknown artist';
-    b.append(t, a); b.onclick = () => choose(s.id); if (s === current) b.setAttribute('aria-current', 'true'); li.append(b);
-    if (s.id !== 'demo') {
-      const x = document.createElement('button'); x.className = 'cut'; x.textContent = '×'; x.setAttribute('aria-label', `Remove ${s.name} from the setlist`);
-      x.onclick = () => { songs = songs.filter(o => o !== s); store('readwrite', o => o.delete(s.id)).catch(() => {}); if (s === current) choose('demo'); else listSongs(); };
-      li.append(x);
-    }
-    return li;
-  }));
+  const list = row().map(s => ({ name: s.name, artist: s.artist, best: LEVEL_NAMES.map((_, i) => bests[s.id + ':' + i]?.percent ?? -1), fixed: s.id === 'demo' }));
+  tell(B.bg_menu_setlist, JSON.stringify({ songs: list, at: Math.max(0, songs.indexOf(current)) }));
+}
+function removeSong(s) {
+  songs = songs.filter(o => o !== s); store('readwrite', o => o.delete(s.id)).catch(() => {});
+  if (s === current) choose('demo'); else listSongs();
 }
 $('file').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
-addEventListener('dragover', e => { e.preventDefault(); document.body.classList.toggle('drop', screen === 'menu'); });
-addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drop'); });
-addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('drop'); if (screen === 'menu') addFiles([...e.dataTransfer.files]); });
+addEventListener('dragover', e => { e.preventDefault(); B.bg_menu_drop(game, screen === 'menu'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) B.bg_menu_drop(game, false); });
+addEventListener('drop', e => { e.preventDefault(); B.bg_menu_drop(game, false); if (screen === 'menu') addFiles([...e.dataTransfer.files]); });
 
-// ---------- settings ----------
-let binding = -1;
-function showSettings() {
-  $('mode-' + set.mode).checked = true; $('nofail').checked = set.nofail; $('auto').checked = set.auto;
-  for (const k of ['speed', 'offset', 'music', 'effects']) $(k).value = set[k];
-  $('speed-out').textContent = `${(+set.speed).toFixed(1)}×`; $('offset-out').textContent = `${set.offset} ms`;
-  $('music-out').textContent = `${Math.round(set.music * 100)}%`; $('effects-out').textContent = `${Math.round(set.effects * 100)}%`;
-  $('keys').innerHTML = LANES.map((c, i) => `<button id="key-${i}" class="${binding === i ? 'wait' : ''}" style="background:${c}" aria-label="Fret ${i + 1} key"></button>`).join('');
-  [...$('keys').children].forEach((b, i) => { b.textContent = binding === i ? '?' : keyName(set.keys[set.mode][i]); b.onclick = () => { binding = i; showSettings(); $('key-' + i).focus(); }; });
+// ---------- the menu ----------
+// Blood draws the menu and says what can be used where. Each control gets an
+// invisible native element on top, so clicks, Tab and screen readers all work.
+const menu = $('menu'), said = $('said'), idOf = e => +e.target.closest?.('[data-id]')?.dataset.id || 0;
+let seen = -1;
+function syncMenu() {
+  const rev = B.bg_menu_rev(game); if (rev === seen) return; seen = rev;
+  const { say, items } = JSON.parse(ask(B.bg_menu_controls)), old = new Map([...menu.children].map(e => [e.dataset.id, e]));
+  if (said.textContent !== say) said.textContent = say;
+  let at = menu.firstElementChild;
+  for (const c of items) {
+    const tag = { slider: 'input', heading: 'h1', text: 'p' }[c.role] || 'button';
+    let e = old.get(String(c.id)); old.delete(String(c.id));
+    if (!e) { e = document.createElement(tag); e.dataset.id = c.id; if (tag === 'input') e.type = 'range'; if (c.role === 'radio' || c.role === 'checkbox') e.setAttribute('role', c.role); }
+    if (e === at) at = at.nextElementSibling; else menu.insertBefore(e, at);
+    Object.assign(e.style, { left: c.x + 'px', top: c.y + 'px', width: c.w + 'px', height: c.h + 'px' });
+    if (tag === 'input') { e.min = c.low; e.max = c.high; e.step = c.step; if (Math.abs(e.value - c.value) > 1e-4) e.value = c.value; e.setAttribute('aria-label', c.label); }
+    else if (e.textContent !== c.label) e.textContent = c.label;
+    if (tag === 'button') e.disabled = c.off;
+    if (e.getAttribute('role')) { e.setAttribute('aria-checked', c.on); if (c.role === 'radio') e.tabIndex = c.on ? 0 : -1; }
+    else if (c.role === 'disclosure') e.setAttribute('aria-expanded', c.on);
+    else if (c.id >= 100 && c.id % 2 === 0) e.setAttribute('aria-pressed', c.on);
+  }
+  for (const e of old.values()) e.remove();
 }
-for (const k of ['speed', 'offset', 'music', 'effects']) $(k).oninput = e => { set[k] = +e.target.value; save(); showSettings(); };
-for (const k of ['nofail', 'auto']) $(k).onchange = e => { set[k] = e.target.checked; save(); };
-for (const k of ['tap', 'strum']) $('mode-' + k).onchange = () => { set.mode = k; binding = -1; save(); showSettings(); };
+function act(what) {
+  const song = row()[what & 0xffff];
+  [, () => $('file').click(), startRound, save, () => choose(song.id), () => removeSong(song)][what >>> 16]?.();
+}
+menu.onclick = e => { const id = idOf(e); if (id && !drag?.moved) act(B.bg_menu_press(game, id)); };
+menu.oninput = e => { B.bg_menu_slide(game, idOf(e), +e.target.value); save(); };
+menu.onkeydown = e => {
+  const up = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: 0, ArrowUp: 0 }[e.code];
+  if (up === undefined || e.target.getAttribute('role') !== 'radio') return;
+  e.preventDefault(); const next = B.bg_menu_turn(game, idOf(e), up); save(); syncMenu(); menu.querySelector(`[data-id="${next}"]`)?.focus();
+};
+menu.onpointerover = e => B.bg_menu_hover(game, e.pointerType === 'mouse' ? idOf(e) : 0);
+menu.onpointerleave = () => B.bg_menu_hover(game, 0);
+menu.addEventListener('focusin', e => B.bg_menu_focus(game, e.target.matches(':focus-visible') ? idOf(e) : 0));
+menu.addEventListener('focusout', () => B.bg_menu_focus(game, 0));
+menu.addEventListener('wheel', e => { if (!e.ctrlKey) B.bg_menu_scroll(game, e.clientY, e.deltaY * (e.deltaMode ? 25 : 1)); }, { passive: true });
+// Drag to scroll by touch. A drag is not a click.
+let drag = null;
+menu.addEventListener('pointerdown', e => { drag = e.pointerType === 'mouse' || e.target.type === 'range' ? null : { id: e.pointerId, from: e.clientY, y: e.clientY, t: e.timeStamp, speed: 0, moved: false }; });
+menu.addEventListener('pointermove', e => {
+  if (e.pointerId !== drag?.id || drag.done || !drag.moved && Math.abs(e.clientY - drag.from) < 8) return;
+  const by = drag.y - e.clientY; B.bg_menu_scroll(game, drag.from, by);
+  drag.speed = by / Math.max(1, e.timeStamp - drag.t) * 1000; drag.moved = true; drag.y = e.clientY; drag.t = e.timeStamp;
+});
+addEventListener('pointerup', e => { if (e.pointerId !== drag?.id) return; if (drag.moved && e.timeStamp - drag.t < 60) B.bg_menu_fling(game, clamp(drag.speed, -3000, 3000)); drag.done = true; });
+
+// Blood lays out its own text, so it needs the width of each letter.
+function sendLetters() {
+  const k = document.createElement('canvas').getContext('2d'), all = [];
+  for (const weight of [500, 700]) { k.font = `${weight} 100px ${SANS}`; for (let i = 32; i < 127; i++) all.push(k.measureText(String.fromCharCode(i)).width / 100); }
+  const p = blood.lend(all.length); blood.view(p, all.length).set(all); B.bg_menu_letters(game, p, all.length); B.blood_free(p, all.length * 4);
+}
 
 // ---------- audio and clock ----------
 let ac = null, musicGain, muffle, source = null, startAt = 0, drift = 0;
@@ -229,9 +261,9 @@ let screen = 'menu', live = false, ended = false, resuming = 0;
 function show(name) { screen = name; document.body.dataset.screen = name; layout(); }
 
 function startRound() {
-  if (!chart) return;
+  if (!buffer) return;
   openAudio(); ac.resume(); stopSource(); document.activeElement?.blur();
-  sendRules(); B.bg_start(game, set.level, set.auto);
+  sendDevice(); B.bg_start(game);
   live = true; ended = false; resuming = 0;
   source = ac.createBufferSource(); source.buffer = buffer; source.connect(muffle);
   musicGain.gain.cancelScheduledValues(0); musicGain.gain.value = set.music;
@@ -243,7 +275,7 @@ function startRound() {
 function stopSource() { if (source) { try { source.stop(); } catch {} source.disconnect(); source = null; } }
 function pause() { if (screen !== 'play' || ended) return; resuming = 0; ac.suspend(); show('paused'); $('resume').focus(); }
 function resume() { if (screen !== 'paused') return; document.activeElement?.blur(); for (let l = 0; l < 5; l++) B.bg_release(game, l); show('play'); resuming = performance.now() + 1500; }
-function quit() { stopSource(); ac.resume(); live = false; B.bg_quit(game); show('menu'); showPick(chart ? '' : $('status').textContent); }
+function quit() { stopSource(); ac.resume(); live = false; B.bg_quit(game); show('menu'); listSongs(); }
 
 // Blood decides what happened; this makes it audible.
 function react() {
@@ -272,7 +304,7 @@ function finish() {
   $('stats').innerHTML = [['Hit', r.percent + '%'], ['Brutal', r.brutal], ['Missed', r.misses], ['Streak', r.longest]].map(([a, b]) => `<div><dt>${a}</dt><dd>${b}</dd></div>`).join('');
   const off = Math.abs(r.late) >= 12;
   $('timing').textContent = off ? `You usually hit ${Math.abs(r.late)} ms ${r.late > 0 ? 'late' : 'early'}.` : '';
-  $('fix').hidden = !off; $('fix').onclick = () => { set.offset = clamp(Math.round((set.offset + r.late) / 5) * 5, -200, 300); save(); showSettings(); $('timing').textContent = `Timing offset is now ${set.offset} ms.`; $('fix').hidden = true; };
+  $('fix').hidden = !off; $('fix').onclick = () => { B.bg_menu_correct(game, r.late); save(); $('timing').textContent = `Timing offset is now ${set.offset} ms.`; $('fix').hidden = true; };
   show('results'); $('again').focus();
 }
 
@@ -284,11 +316,7 @@ function strum(ms) { if (playing() && set.mode === 'strum') { B.bg_strum(game, s
 function goRage() { if (playing()) B.bg_rage(game); }
 
 addEventListener('keydown', e => {
-  if (binding >= 0) {
-    e.preventDefault(); const keys = set.keys[set.mode];
-    if (!['Escape', 'Space', 'Enter', 'Tab', 'ArrowUp', 'ArrowDown'].includes(e.code) && e.code) { const other = keys.indexOf(e.code); if (other >= 0) keys[other] = keys[binding]; keys[binding] = e.code; save(); }
-    const i = binding; binding = -1; showSettings(); $('key-' + i).focus(); return;
-  }
+  if (screen === 'menu' && tell(B.bg_menu_bind, e.code)) { e.preventDefault(); save(); return; }
   if (e.code === 'Escape') { if (screen === 'play') pause(); else if (screen === 'paused') resume(); return; }
   if (screen !== 'play' || e.ctrlKey || e.metaKey || e.altKey) return;
   const lane = set.keys[set.mode].indexOf(e.code);
@@ -323,10 +351,11 @@ function pollPad(ms) {
   padWas = now;
 }
 
-$('play').onclick = startRound; $('again').onclick = startRound; $('restart').onclick = startRound;
+$('again').onclick = startRound; $('restart').onclick = startRound;
 $('resume').onclick = resume; $('quit').onclick = quit; $('back').onclick = quit; $('pause').onclick = pause; $('rage-btn').onclick = goRage;
 
 // ---------- canvas ----------
+const SANS = '"Barlow Condensed","Arial Narrow",sans-serif';
 const c = canvas.getContext('2d'), rgb = {}, hex = n => rgb[n] ??= '#' + n.toString(16).padStart(6, '0');
 
 // Replay a drawing list. Codes match the Pen methods in src/draw.blood.
@@ -355,10 +384,17 @@ function replay(c, d, n) {
       const [x, y, size, color, len] = d.subarray(i, i + 5), text = String.fromCharCode(...d.subarray(i + 5, i + 5 + len)); i += 5 + len;
       c.font = `${size}px "New Rocker",serif`; c.lineWidth = size * 0.22; c.strokeStyle = '#170507'; c.strokeText(text, x, y); c.fillStyle = hex(color); c.fillText(text, x, y); break;
     }
-    case 20: c.font = `700 ${d[i + 3]}px "Barlow Condensed",sans-serif`; c.fillStyle = hex(d[i + 4]); c.fillText(keyName(set.keys[set.mode][d[i]]), d[i + 1], d[i + 2]); i += 5; break;
+    case 20: {
+      const [x, y, size, color, face, side, most, len] = d.subarray(i, i + 8); let text = new TextDecoder().decode(Uint8Array.from(d.subarray(i + 8, i + 8 + len))); i += 8 + len;
+      c.font = face === 2 ? `${size}px "New Rocker","Old English Text MT",serif` : `${face ? 700 : 500} ${size}px ${SANS}`; c.fillStyle = hex(color);
+      if (most && c.measureText(text).width > most) { const all = [...text]; while (all.length && c.measureText(all.join('') + '…').width > most) all.pop(); text = all.join('') + '…'; }
+      c.textAlign = ['left', 'center', 'right'][side]; c.fillText(text, x, y); c.textAlign = 'center'; break;
+    }
     case 21: c.drawImage(sprites[d[i]], d[i + 1], d[i + 2], d[i + 3], d[i + 3]); i += 4; break;
     case 22: c.drawImage(layers[d[i]], d[i + 1], d[i + 2]); i += 3; break;
     case 23: { const g = c.createLinearGradient(d[i], d[i + 1], d[i + 2], d[i + 3]), s = hex(d[i + 4]); g.addColorStop(0, s); g.addColorStop(0.5, s + '59'); g.addColorStop(1, s + '00'); c.fillStyle = g; c.fill(); i += 5; break; }
+    case 24: c.fillStyle = hex(d[i + 5]); c.beginPath(); c.roundRect(d[i], d[i + 1], d[i + 2], d[i + 3], d[i + 4]); c.fill(); i += 6; break;
+    case 25: c.strokeStyle = hex(d[i + 5]); c.lineWidth = d[i + 6]; if (d[i + 7]) c.setLineDash([d[i + 7], d[i + 7]]); c.beginPath(); c.roundRect(d[i], d[i + 1], d[i + 2], d[i + 3], d[i + 4]); c.stroke(); c.setLineDash([]); i += 8; break;
     default: throw Error(`unknown drawing code ${d[i - 1]} at ${i - 1}`);
   }
 }
@@ -399,9 +435,12 @@ function frame(ms) {
   }
   const n = B.bg_frame(game, SCREENS[screen], ms / 1000, dt, !!resuming, page, ROOM);
   replay(c, blood.view(page, n), n);
+  if (screen === 'menu') syncMenu();
 }
 
 addEventListener('resize', layout);
-sendRules(); showSettings(); listSongs(); layout(); requestAnimationFrame(frame);
+sendDevice(); listSongs(); sendLetters(); layout(); requestAnimationFrame(frame);
+// Canvas text doesn't load fonts by itself.
+Promise.all(['500 18px "Barlow Condensed"', '700 18px "Barlow Condensed"', '18px "New Rocker"'].map(f => document.fonts.load(f))).catch(() => {}).then(sendLetters);
 store('readonly', s => s.getAll()).then(all => { songs = songs.concat(all.filter(s => !songs.some(o => o.id === s.id))); }).catch(() => {}).finally(() => { if (!current) choose(set.song); });
 }

@@ -29,20 +29,40 @@ pub fn demo(mut left: [f32], mut right: [f32]) { bloody.band.play(mut left, mut 
 pub fn create() -> u64 { std.hot.box_new(bloody.round.Game.new()) }
 
 @export("bg_load")
-pub fn load(h: u64, chart: [f32]) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.chart = bloody.chart.unpack(chart) } }
+pub fn load(h: u64, chart: [f32]) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        g.chart = bloody.chart.unpack(chart)
+        let notes: u64 = 0
+        for l in g.chart.levels { notes += l.len() }
+        let (length, bpm) = (g.chart.length, g.chart.bpm)
+        g.menu.stage(if notes == 0 { 3 } else { 2 }, length, bpm)
+    }
+}
 
-@export("bg_rules")
-pub fn rules(h: u64, strum: bool, nofail: bool, calm: bool, touch: bool, speed: f32) {
-    std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.rules = bloody.round.Rules { strum: strum, nofail: nofail, calm: calm, touch: touch, speed: speed } }
+/// What the device is like: whether to keep motion down, and whether it is played by touch.
+@export("bg_device")
+pub fn device(h: u64, calm: bool, touch: bool) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        g.rules.calm = calm
+        g.rules.touch = touch
+    }
 }
 
 @export("bg_layout")
-pub fn layout(h: u64, screen: u32, w: f32, height: f32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.view = bloody.draw.view(screen, w, height) } }
+pub fn layout(h: u64, screen: u32, w: f32, height: f32) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        g.view = bloody.draw.view(screen, w, height)
+        g.menu.fresh = false
+    }
+}
 
 @export("bg_start")
-pub fn start(h: u64, level: u32, auto: bool) {
+pub fn start(h: u64) {
     std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
-        g.round = bloody.round.start(g.chart, level.to_u64(), auto)
+        g.rules.strum = g.menu.strums()
+        g.rules.nofail = g.menu.set.nofail
+        g.rules.speed = g.menu.set.speed
+        g.round = bloody.round.start(g.chart, g.menu.set.level, g.menu.set.auto)
         g.live = true
         g.sparks.clear()
         g.beat = 0
@@ -146,4 +166,105 @@ pub fn picture(h: u64, which: u32, w: f32, height: f32, mut out: [f32]) -> u32 {
         pen.out
     }
     give(ops, mut out)
+}
+
+// ---------- the menu ----------
+
+priv fn write(text: str, mut out: [u8]) -> u32 {
+    if text.len() > out.len() { return 0 }
+    for i in 0..text.len() { out[i] = text.byte(i) }
+    text.len().to_u32()
+}
+
+/// Settings travel as JSON, in the form the page stores them.
+@export("bg_menu_restore")
+pub fn menu_restore(h: u64, text: [u8]) {
+    let words = std.text.from_utf8_lossy(text)
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.restore(words) }
+}
+
+@export("bg_menu_saved")
+pub fn menu_saved(h: u64, mut out: [u8]) -> u32 {
+    let words: str = std.hot.with_box(h) { g: bloody.round.Game => g.menu.saved() }
+    write(words, mut out)
+}
+
+/// JSON: {"songs":[{"name","artist","best"}],"at"}.
+@export("bg_menu_setlist")
+pub fn menu_setlist(h: u64, text: [u8]) {
+    let words = std.text.from_utf8_lossy(text)
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.setlist(words) }
+}
+
+/// Remember which song is chosen, by the page's own name for it.
+@export("bg_menu_song")
+pub fn menu_song(h: u64, id: [u8]) {
+    let words = std.text.from_utf8_lossy(id)
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.set.song = words.clone() }
+}
+
+/// 0 reading the file, 1 carving notes, 4 failed. `bg_load` sets the rest.
+@export("bg_menu_stage")
+pub fn menu_stage(h: u64, phase: u32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.stage(phase, 0.0, 0.0) } }
+
+@export("bg_menu_tell")
+pub fn menu_tell(h: u64, kind: u32, names: [u8]) {
+    let words = std.text.from_utf8_lossy(names)
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.tell(kind, words) }
+}
+
+/// Letter widths at size 1 for characters 32 to 126, regular then bold.
+@export("bg_menu_letters")
+pub fn menu_letters(h: u64, widths: [f32]) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        for i in 0..std.num.min(widths.len(), 190) { g.menu.widths[i] = widths[i] }
+        g.menu.fresh = false
+    }
+}
+
+/// Returns an action times 65536, plus the song it is about: 1 pick files,
+/// 2 play, 3 save the settings, 4 choose a song, 5 remove one.
+@export("bg_menu_press")
+pub fn menu_press(h: u64, id: u32) -> u32 { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.press(id) } }
+
+@export("bg_menu_turn")
+pub fn menu_turn(h: u64, id: u32, up: bool) -> u32 { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.turn(id, up) } }
+
+@export("bg_menu_slide")
+pub fn menu_slide(h: u64, id: u32, value: f32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.slide(id, value) } }
+
+@export("bg_menu_correct")
+pub fn menu_correct(h: u64, late: f32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.correct(late) } }
+
+/// Offer a key press to a fret that is waiting for one. True if it was taken.
+@export("bg_menu_bind")
+pub fn menu_bind(h: u64, code: [u8]) -> bool {
+    let words = std.text.from_utf8_lossy(code)
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.bind(words) }
+}
+
+@export("bg_menu_hover")
+pub fn menu_hover(h: u64, id: u32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.hover = id } }
+
+@export("bg_menu_focus")
+pub fn menu_focus(h: u64, id: u32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.look_at(id) } }
+
+@export("bg_menu_drop")
+pub fn menu_drop(h: u64, on: bool) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.dropping = on } }
+
+@export("bg_menu_scroll")
+pub fn menu_scroll(h: u64, y: f32, by: f32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.wheel(y, by) } }
+
+/// Keep scrolling after a finger lifts, at `speed` pixels a second.
+@export("bg_menu_fling")
+pub fn menu_fling(h: u64, speed: f32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.fling = speed } }
+
+/// Grows each time the controls change, so the page knows to read them again.
+@export("bg_menu_rev")
+pub fn menu_rev(h: u64) -> u32 { std.hot.with_box(h) { g: bloody.round.Game => g.menu.rev } }
+
+@export("bg_menu_controls")
+pub fn menu_controls(h: u64, mut out: [u8]) -> u32 {
+    let words: str = std.hot.with_box(h) { g: bloody.round.Game => g.menu.sheet() }
+    write(words, mut out)
 }

@@ -1,0 +1,597 @@
+namespace bloody.menu
+
+// The menu: its settings, layout, artwork and behaviour. It draws itself with
+// the same Pen as the stage and lists its controls, so the page can lay an
+// invisible native element over each for clicks, the keyboard and screen readers.
+
+const INK: u32 = 0x170507
+const SLAB: u32 = 0x25090C
+const RUST: u32 = 0x4A151A
+const BONE: u32 = 0xF3E3C6
+const DIM: u32 = 0xCDA893
+const PALE: u32 = 0xE0BFA9
+const BLOOD: u32 = 0xD3222A
+const BILE: u32 = 0xF2C230
+
+const TEXT: f32 = 18.0
+const LINE: f32 = 25.0
+const ROW: f32 = 59.0
+const LIST: f32 = 270.0
+
+// Control ids. Difficulties, styles and fret keys count up from theirs; each
+// song has two, one to choose it and one to remove it.
+const ADD: u32 = 1
+const PLAY: u32 = 2
+const OPTIONS: u32 = 3
+const HEADING: u32 = 4
+const INTRO: u32 = 5
+const HELP: u32 = 6
+const LEVEL: u32 = 10
+const STYLE: u32 = 20
+const KEY: u32 = 30
+const SPEED: u32 = 40
+const OFFSET: u32 = 41
+const MUSIC: u32 = 42
+const EFFECTS: u32 = 43
+const NOFAIL: u32 = 50
+const AUTO: u32 = 51
+const SONG: u32 = 100
+
+// What the page must do after a press, in the high half; the song in the low.
+const DO_ADD: u32 = 0x10000
+const DO_PLAY: u32 = 0x20000
+const DO_SAVE: u32 = 0x30000
+const DO_CHOOSE: u32 = 0x40000
+const DO_REMOVE: u32 = 0x50000
+
+/// The stage at which the chosen song can be played: see `Menu.stage`.
+const READY: u32 = 2
+
+@derive(std.Json)
+pub struct Keys { tap: Vec<str>, strum: Vec<str> }
+
+/// Saved by the page exactly as this turns into JSON.
+@derive(std.Json)
+pub struct Settings {
+    mode: str = "tap"
+    speed: f32 = 1.0
+    offset: f32 = 0.0
+    music: f32 = 0.8
+    effects: f32 = 0.5
+    nofail: bool = false
+    auto: bool = false
+    level: u64 = 1
+    song: str = "demo"
+    keys: Keys
+}
+
+/// A row of the setlist. `best` is the best percent on each level, or -1.
+/// The house band's song is `fixed`: it can't be removed.
+@derive(std.Json)
+pub struct Song { name: str, artist: str, best: Vec<i64>, fixed: bool = false }
+
+@derive(std.Json)
+pub struct Setlist { songs: Vec<Song>, at: u64 }
+
+/// Something the player can use, or read, and where it shows on the page.
+@derive(std.Json)
+pub struct Control { id: u32, role: str, label: str, x: f32, y: f32, w: f32, h: f32, on: bool = false, off: bool = false, value: f32 = 0.0, low: f32 = 0.0, high: f32 = 0.0, step: f32 = 0.0 }
+
+@derive(std.Json)
+struct Sheet { say: str, items: Vec<Control> }
+
+pub struct Menu {
+    set: Settings
+    list: Setlist
+    phase: u32 = 0
+    status: str
+    notice: str
+    open: bool = false
+    binding: Option<u64> = .None
+    dropping: bool = false
+    hover: u32 = 0
+    focus: u32 = 0
+    // A control to scroll into view.
+    seek: u32 = 0
+    scroll: f32 = 0.0
+    slack: f32 = 0.0
+    list_scroll: f32 = 0.0
+    list_slack: f32 = 0.0
+    list_top: f32 = 0.0
+    list_end: f32 = 0.0
+    fling: f32 = 0.0
+    fling_list: bool = false
+    // Letter widths at size 1: 95 regular, then 95 bold.
+    widths: Vec<f32>
+    controls: Vec<Control>
+    // Set when `controls` matches the screen; `rev` counts the remakes.
+    fresh: bool = false
+    rev: u32 = 0
+}
+
+pub fn Menu.new() -> Menu {
+    Menu { set: defaults(), list: Setlist { songs: [], at: 0 }, status: "", notice: "", widths: Vec.filled(190, 0.42), controls: [] }
+}
+
+priv fn defaults() -> Settings {
+    Settings { keys: Keys { tap: ["KeyA", "KeyS", "KeyJ", "KeyK", "KeyL"], strum: ["KeyA", "KeyS", "KeyD", "KeyF", "KeyG"] } }
+}
+
+// ---------- state ----------
+
+/// Take saved settings, or keep the defaults if they make no sense.
+pub fn Menu.restore(mut m: Menu, text: str) {
+    let saved: Option<Settings> = try std.json.decode<Settings>(text)
+    if saved is .Some(s) {
+        if s.keys.tap.len() != 5 || s.keys.strum.len() != 5 { return }
+        m.set = s
+        m.set.level = std.num.min(m.set.level, 3)
+        for id in SPEED..EFFECTS + 1 {
+            let (low, high, _) = range(id)
+            let v = std.f32.clamp(m.amount(id), low, high)
+            m.put(id, v)
+        }
+    }
+    m.fresh = false
+}
+
+pub fn Menu.saved(m: Menu) -> str { std.json.encode(m.set) }
+
+pub fn Menu.setlist(mut m: Menu, text: str) {
+    let next: Option<Setlist> = try std.json.decode<Setlist>(text)
+    if next is .Some(list) { m.list = list }
+    m.fresh = false
+}
+
+pub fn Menu.strums(m: Menu) -> bool { m.set.mode == "strum" }
+
+priv fn Menu.bound(m: Menu, lane: u64) -> str { if m.strums() { m.set.keys.strum[lane].clone() } else { m.set.keys.tap[lane].clone() } }
+
+/// The five fret keys as they are printed.
+pub fn Menu.key_names(m: Menu) -> Vec<str> { [key_name(m.bound(i)) for i in 0..5] }
+
+/// "KeyA" is A, "Semicolon" is ;.
+pub fn key_name(code: str) -> str {
+    let signs: Vec<(str, str)> = [("Semicolon", ";"), ("Comma", ","), ("Period", "."), ("Slash", "/"), ("Quote", "'")]
+    for s in signs { if code == s.0 { return s.1.clone() } }
+    let from: u64 = 0
+    let heads: Vec<str> = ["Key", "Digit", "Numpad", "Arrow"]
+    for h in heads { if code.starts_with(h) && code.len() > h.len() { from = h.len() } }
+    code[from..code.floor_char_boundary(std.num.min(code.len(), from + 6))].clone()
+}
+
+priv fn range(id: u32) -> (f32, f32, f32) {
+    if id == SPEED { (0.6, 2.0, 0.1) } else if id == OFFSET { (-200.0, 300.0, 5.0) } else { (0.0, 1.0, 0.05) }
+}
+
+priv fn Menu.amount(m: Menu, id: u32) -> f32 {
+    if id == SPEED { m.set.speed } else if id == OFFSET { m.set.offset } else if id == MUSIC { m.set.music } else { m.set.effects }
+}
+
+priv fn Menu.put(mut m: Menu, id: u32, v: f32) {
+    if id == SPEED { m.set.speed = v } else if id == OFFSET { m.set.offset = v } else if id == MUSIC { m.set.music = v } else if id == EFFECTS { m.set.effects = v }
+}
+
+pub fn Menu.slide(mut m: Menu, id: u32, v: f32) {
+    let (low, high, step) = range(id)
+    m.put(id, std.f32.clamp((v / step).round() * step, low, high))
+    m.fresh = false
+}
+
+/// Shift the timing offset by how late the player usually is.
+pub fn Menu.correct(mut m: Menu, late: f32) {
+    let v = m.set.offset + late
+    m.slide(OFFSET, v)
+}
+
+priv fn Menu.choose_mode(mut m: Menu, strum: bool) {
+    m.set.mode = if strum { "strum" } else { "tap" }
+    m.binding = .None
+}
+
+/// Use a control. Returns what the page must do, if anything.
+pub fn Menu.press(mut m: Menu, id: u32) -> u32 {
+    m.fresh = false
+    if id >= SONG {
+        let i = (id - SONG) / 2
+        if i.to_u64() >= m.list.songs.len() { return 0 }
+        return (if id % 2 == 0 { DO_CHOOSE } else { DO_REMOVE }) | i
+    }
+    if id == ADD { return DO_ADD }
+    if id == PLAY { return if m.phase == READY { DO_PLAY } else { 0 } }
+    if id == OPTIONS {
+        m.open = !m.open
+        m.binding = .None
+        return 0
+    }
+    if id >= KEY && id < KEY + 5 {
+        m.binding = .Some((id - KEY).to_u64())
+        return 0
+    }
+    if id >= LEVEL && id < LEVEL + 4 { m.set.level = (id - LEVEL).to_u64() }
+    else if id == STYLE || id == STYLE + 1 { m.choose_mode(id > STYLE) }
+    else if id == NOFAIL { m.set.nofail = !m.set.nofail }
+    else if id == AUTO { m.set.auto = !m.set.auto }
+    else { return 0 }
+    DO_SAVE
+}
+
+/// An arrow key on a difficulty or a style. Returns the control to focus.
+pub fn Menu.turn(mut m: Menu, id: u32, up: bool) -> u32 {
+    let (base, count) = if id >= LEVEL && id < LEVEL + 4 { (LEVEL, 4u32) } else if id == STYLE || id == STYLE + 1 { (STYLE, 2u32) } else { return id }
+    let next = base + (id - base + (if up { 1 } else { count - 1 })) % count
+    m.press(next)
+    next
+}
+
+/// Give the key just pressed to the fret that is waiting for one.
+pub fn Menu.bind(mut m: Menu, code: str) -> bool {
+    let lane: u64 = 9
+    if m.binding is .Some(l) { lane = l }
+    if lane > 4 { return false }
+    m.binding = .None
+    m.fresh = false
+    let taken: Vec<str> = ["", "Escape", "Space", "Enter", "Tab", "ArrowUp", "ArrowDown"]
+    for t in taken { if code == t { return true } }
+    let before = m.bound(lane)
+    // Swap with the fret that had it.
+    for l in 0..5 { if m.bound(l) == code { m.set_key(l, before) } }
+    m.set_key(lane, code)
+    true
+}
+
+priv fn Menu.set_key(mut m: Menu, lane: u64, code: str) { if m.strums() { m.set.keys.strum[lane] = code.clone() } else { m.set.keys.tap[lane] = code.clone() } }
+
+/// Tell the player about files: 0 nothing, 1 skipped, 2 unreadable, 3 not kept.
+pub fn Menu.tell(mut m: Menu, kind: u32, names: str) {
+    m.notice = match kind {
+        0 => "",
+        1 => "Skipped $names: not a readable audio file.",
+        2 => "Could not read $names. The file may be damaged or protected.",
+        _ => "This browser would not store the song, so it will be gone after a reload.",
+    }
+    m.fresh = false
+}
+
+/// Follow the chosen song: 0 reading, 1 carving, 2 ready, 3 silent, 4 failed.
+pub fn Menu.stage(mut m: Menu, phase: u32, length: f32, bpm: f32) {
+    m.phase = phase
+    let s = length.to_u64()
+    m.status = match phase {
+        0 => "Reading the song…",
+        1 => "Carving notes…",
+        2 => "${s / 60}:${s % 60 / 10}${s % 10}, about ${bpm.to_u64()} bpm",
+        3 => "No notes found: this recording seems to be silent.",
+        _ => "This browser could not prepare the song.",
+    }
+    m.fresh = false
+}
+
+pub fn Menu.look_at(mut m: Menu, id: u32) {
+    m.focus = id
+    m.seek = id
+    m.fresh = false
+}
+
+/// Scroll by `by` pixels at height `y`: the setlist first, if it is there.
+pub fn Menu.wheel(mut m: Menu, y: f32, by: f32) {
+    let inside = y >= m.list_top && y < m.list_end
+    m.fling = 0.0
+    m.fling_list = inside && (if by < 0.0 { m.list_scroll > 0.0 } else { m.list_scroll < m.list_slack })
+    m.shift(by)
+}
+
+priv fn Menu.shift(mut m: Menu, by: f32) {
+    if m.fling_list { m.list_scroll = std.f32.clamp(m.list_scroll + by, 0.0, m.list_slack) }
+    else { m.scroll = std.f32.clamp(m.scroll + by, 0.0, m.slack) }
+    m.fresh = false
+}
+
+/// The controls and any message, as JSON for the page.
+pub fn Menu.sheet(m: Menu) -> str {
+    let say = if m.notice.is_empty() { m.status.clone() } else { "${m.notice} ${m.status}" }
+    "{\"say\":${std.json.encode(say)},\"items\":${std.json.encode(m.controls)}}"
+}
+
+// ---------- text ----------
+
+pub fn Menu.measure(m: Menu, text: str, size: f32, bold: bool) -> f32 {
+    let sum: f32 = 0.0
+    for c in text.chars() {
+        sum += if c >= 32 && c < 127 { m.widths[(c - 32).to_u64() + (if bold { 95 } else { 0 })] } else if c < 0x1100 { 0.45 } else { 1.0 }
+    }
+    sum * size
+}
+
+pub fn Menu.wrap(m: Menu, text: str, size: f32, width: f32) -> Vec<str> {
+    let lines: Vec<str> = []
+    let line = ""
+    for word in text.split(" ") {
+        let longer = if line.is_empty() { word.clone() } else { "$line $word" }
+        if !line.is_empty() && m.measure(longer, size, false) > width {
+            lines.push(line)
+            line = word.clone()
+        } else { line = longer }
+    }
+    lines.push(line)
+    lines
+}
+
+// ---------- layout and drawing ----------
+
+/// The part of the page that something may show in.
+@derive(Copy)
+struct Frame { x: f32, w: f32, top: f32, end: f32 }
+
+/// Put a control on the list for the page, cut to the part that shows.
+priv fn Menu.offer(mut m: Menu, f: Frame, move c: Control) {
+    if m.fresh { return }
+    let top = std.f32.clamp(c.y, f.top, f.end - 1.0)
+    let end = std.f32.clamp(c.y + c.h, top + 1.0, f.end)
+    m.controls.push(Control { y: top, h: end - top, ..c })
+}
+
+/// How far to scroll so that `y` to `y + h` shows between `top` and `end`.
+priv fn nudge(y: f32, h: f32, top: f32, end: f32) -> f32 {
+    if y - 6.0 < top { y - 6.0 - top } else if y + h + 6.0 > end { y + h + 6.0 - end } else { 0.0 }
+}
+
+priv fn Menu.ring(m: Menu, mut p: bloody.draw.Pen, id: u32, x: f32, y: f32, w: f32, h: f32) {
+    if m.focus == id { p.edge(x - 3.5, y - 3.5, w + 7.0, h + 7.0, 9.0, BILE, 3.0, 0.0) }
+}
+
+priv fn Menu.lines(m: Menu, mut p: bloody.draw.Pen, text: str, x: f32, y: f32, w: f32, color: u32) -> f32 {
+    let at = y
+    for l in m.wrap(text, TEXT, w) {
+        p.label(l, x, at + LINE / 2.0, TEXT, color, .Regular, .Left, 0.0)
+        at += LINE
+    }
+    at - y
+}
+
+/// Draw the menu and, when something changed, list its controls again.
+pub fn Menu.show(mut m: Menu, mut p: bloody.draw.Pen, v: bloody.draw.View, c: bloody.chart.Chart, dt: f32) {
+    if m.fling.abs() > 5.0 {
+        let by = m.fling * dt
+        m.shift(by)
+        m.fling = m.fling * std.f32.exp(dt * -4.0)
+    }
+    if !m.fresh {
+        m.controls.clear()
+        m.rev += 1
+    }
+    let pad = if v.narrow { 16.0 } else { 28.0 }
+    let head = if v.narrow { v.h * 0.32 } else { 0.0 }
+    let wide = if v.narrow { v.w } else { v.left }
+    let f = Frame { x: pad, w: wide - pad * 2.0, top: head, end: v.h }
+    p.save()
+    p.rect(0.0, head, wide, v.h - head, INK)
+    p.trace([(0.0, head), (wide, head), (wide, v.h), (0.0, v.h)])
+    p.clip()
+    let start = head + (if v.narrow { 18.0 } else { 28.0 }) - m.scroll
+    let y = start
+
+    let big = std.f32.clamp(v.w * 0.05, 42.0, 64.0)
+    p.label("Bloody Guitars", f.x, y + big / 2.0, big, BONE, .Gothic, .Left, f.w)
+    m.offer(f, Control { id: HEADING, role: "heading", label: "Bloody Guitars", x: f.x, y: y, w: f.w, h: big })
+    y += big + 10.0
+    let intro = "Add any MP3 and play it. Notes are carved from the music on your device; nothing is uploaded."
+    let tall = m.lines(mut p, intro, f.x, y, std.f32.min(f.w, 340.0), DIM)
+    m.offer(f, Control { id: INTRO, role: "text", label: intro, x: f.x, y: y, w: f.w, h: tall })
+    y += tall + 16.0
+
+    let add = "Add MP3s"
+    let drop = "or drop files anywhere"
+    p.slab(f.x, y, f.w, 56.0, 6.0, if m.hover == ADD { 0xFFFFFF } else { BONE })
+    let first = m.measure(add, 20.0, true)
+    let left = f.x + (f.w - first - 10.0 - m.measure(drop, 20.0, false)) / 2.0
+    p.label(add, left, y + 28.0, 20.0, INK, .Bold, .Left, 0.0)
+    p.label(drop, left + first + 10.0, y + 28.0, 20.0, INK, .Regular, .Left, 0.0)
+    m.offer(f, Control { id: ADD, role: "button", label: "$add $drop", x: f.x, y: y, w: f.w, h: 56.0 })
+    m.ring(mut p, ADD, f.x, y, f.w, 56.0)
+    y += 72.0
+
+    if !m.notice.is_empty() {
+        let tall = m.wrap(m.notice, TEXT, f.w - 28.0).len().to_f32() * LINE
+        p.slab(f.x, y, f.w, tall + 20.0, 6.0, BILE)
+        m.lines(mut p, m.notice, f.x + 14.0, y + 10.0, f.w - 28.0, INK)
+        y += tall + 36.0
+    }
+
+    y = m.show_songs(mut p, f, y) + 16.0
+    y = m.show_pick(mut p, f, y, c) + 16.0
+
+    let name = "Controls and settings"
+    let under = m.measure(name, TEXT, true)
+    p.label(name, f.x, y + 22.0, TEXT, if m.hover == OPTIONS { 0xFFFFFF } else { BONE }, .Bold, .Left, 0.0)
+    p.rect(f.x, y + 34.0, under, 1.5, BONE)
+    m.offer(f, Control { id: OPTIONS, role: "disclosure", label: name, on: m.open, x: f.x, y: y, w: under, h: 44.0 })
+    m.ring(mut p, OPTIONS, f.x, y + 4.0, under, 36.0)
+    y += 44.0
+    if m.open { y = m.show_options(mut p, f, y + 6.0) }
+
+    m.slack = std.f32.max(0.0, y + 32.0 + m.scroll - v.h)
+    thumb(mut p, wide - 7.0, head + 4.0, v.h - head - 8.0, m.scroll, m.slack)
+    p.restore()
+    if m.dropping { p.edge(7.0, head + 7.0, wide - 14.0, v.h - head - 14.0, 4.0, BILE, 6.0, 14.0) }
+
+    m.fresh = true
+    if m.scroll > m.slack {
+        m.scroll = m.slack
+        m.fresh = false
+    }
+    if m.seek != 0 { m.find(f) }
+}
+
+/// Bring the focused control into view.
+priv fn Menu.find(mut m: Menu, f: Frame) {
+    let by: f32 = 0.0
+    for c in m.controls { if c.id == m.seek { by = nudge(c.y, c.h, f.top, f.end) } }
+    // Controls are cut to what shows, so step until the whole of it does.
+    if by != 0.0 {
+        let was = m.scroll
+        m.scroll = std.f32.clamp(m.scroll + (if by > 0.0 { std.f32.max(by, 48.0) } else { std.f32.min(by, -48.0) }), 0.0, m.slack)
+        m.fresh = false
+        if m.scroll == was { m.seek = 0 }
+    } else { m.seek = 0 }
+}
+
+/// A scroll bar, when there is anything to scroll.
+priv fn thumb(mut p: bloody.draw.Pen, x: f32, y: f32, h: f32, at: f32, slack: f32) {
+    if slack < 1.0 { return }
+    let size = std.f32.max(24.0, h * h / (h + slack))
+    p.slab(x, y + (h - size) * at / slack, 4.0, size, 2.0, 0x651C22)
+}
+
+priv fn Menu.show_songs(mut m: Menu, mut p: bloody.draw.Pen, f: Frame, y: f32) -> f32 {
+    let count = m.list.songs.len()
+    if count == 0 { return y }
+    let all = count.to_f32() * (ROW + 4.0) - 4.0
+    let tall = std.f32.min(all, LIST)
+    m.list_slack = all - tall
+    if m.seek >= SONG {
+        let at = ((m.seek - SONG) / 2).to_f32() * (ROW + 4.0)
+        m.list_scroll += nudge(at, ROW, m.list_scroll, m.list_scroll + tall)
+    }
+    m.list_scroll = std.f32.clamp(m.list_scroll, 0.0, m.list_slack)
+    m.list_top = y
+    m.list_end = y + tall
+    let part = Frame { x: f.x, w: f.w, top: std.f32.clamp(y, f.top, f.end - 1.0), end: std.f32.clamp(y + tall, f.top + 1.0, f.end) }
+    p.save()
+    p.trace([(f.x, y), (f.x + f.w, y), (f.x + f.w, y + tall), (f.x, y + tall)])
+    p.clip()
+    for i in 0..count {
+        let top = y + i.to_f32() * (ROW + 4.0) - m.list_scroll
+        let id = SONG + i.to_u32() * 2
+        let own = m.list.songs[i].fixed
+        let cut = if own { 0.0 } else { 46.0 }
+        let artist = if m.list.songs[i].artist.is_empty() { "Unknown artist" } else { m.list.songs[i].artist.clone() }
+        let title = m.list.songs[i].name.clone()
+        if top + ROW > y && top < y + tall {
+            p.slab(f.x, top, f.w, ROW, 6.0, if i == m.list.at { 0x7C161C } else if m.hover == id { 0x3A1014 } else { SLAB })
+            p.label(title, f.x + 14.0, top + 20.0, TEXT, BONE, .Bold, .Left, f.w - 28.0 - cut)
+            p.label(artist, f.x + 14.0, top + 42.0, 16.0, PALE, .Regular, .Left, f.w - 28.0 - cut)
+            if !own { p.label("×", f.x + f.w - 23.0, top + ROW / 2.0, 24.0, if m.hover == id + 1 { 0xFFFFFF } else { PALE }, .Bold, .Centre, 0.0) }
+            if m.focus == id { p.edge(f.x + 2.0, top + 2.0, f.w - cut - 4.0, ROW - 4.0, 5.0, BILE, 3.0, 0.0) }
+            if m.focus == id + 1 { p.edge(f.x + f.w - 44.0, top + 2.0, 42.0, ROW - 4.0, 5.0, BILE, 3.0, 0.0) }
+        }
+        m.offer(part, Control { id: id, role: "button", label: "$title, $artist", on: i == m.list.at, x: f.x, y: top, w: f.w - cut, h: ROW })
+        if !own { m.offer(part, Control { id: id + 1, role: "button", label: "Remove $title from the setlist", x: f.x + f.w - 46.0, y: top, w: 46.0, h: ROW }) }
+    }
+    thumb(mut p, f.x + f.w - 5.0, y + 2.0, tall - 4.0, m.list_scroll, m.list_slack)
+    p.restore()
+    y + tall
+}
+
+/// The song's length and shape, its difficulties, and Play.
+priv fn Menu.show_pick(mut m: Menu, mut p: bloody.draw.Pen, f: Frame, y: f32, c: bloody.chart.Chart) -> f32 {
+    let ready = m.phase == READY
+    p.label(m.status, f.x, y + 15.0, TEXT, BONE, .Regular, .Left, f.w)
+    if ready && c.shape.len() > 1 {
+        let x = f.x + m.measure(m.status, TEXT, false) + 14.0
+        let w = f.x + f.w - x
+        let n = c.shape.len()
+        let hill: Vec<(f32, f32)> = [(x, y + 29.0)]
+        for i in 0..n { hill.push((x + w * i.to_f32() / n.to_f32(), y + 29.0 - c.shape[i] * 26.6)) }
+        hill.push((x + w, y + 29.0))
+        p.shape(hill, BLOOD)
+    }
+    let at = y + 42.0
+    let names: Vec<str> = ["Easy", "Medium", "Hard", "Expert"]
+    let w = (f.w - 12.0) / 4.0
+    for i in 0..4 {
+        let x = f.x + i.to_f32() * (w + 4.0)
+        let id = LEVEL + i.to_u32()
+        let on = m.set.level == i
+        let best: i64 = if m.list.at < m.list.songs.len() { m.list.songs[m.list.at].best[i] } else { -1 }
+        let note = if best >= 0 { "best $best%" } else if ready { "${c.levels[i].len()} notes" } else { "…" }
+        p.slab(x, at, w, 54.0, 6.0, if on { BONE } else if m.hover == id { 0x651C22 } else { SLAB })
+        p.label(names[i], x + w / 2.0, at + 18.5, TEXT, if on { INK } else { BONE }, .Bold, .Centre, w - 4.0)
+        p.label(note, x + w / 2.0, at + 37.5, 15.0, if on { 0x5A2A22 } else { PALE }, .Regular, .Centre, w - 4.0)
+        m.offer(f, Control { id: id, role: "radio", label: "Difficulty: ${names[i]}, $note", on: on, x: x, y: at, w: w, h: 54.0 })
+        m.ring(mut p, id, x, at, w, 54.0)
+    }
+    let go = at + 66.0
+    p.slab(f.x, go, f.w, 56.0, 6.0, if !ready { RUST } else if m.hover == PLAY { 0xEA3038 } else { BLOOD })
+    p.label("Play", f.x + f.w / 2.0, go + 28.0, 24.0, if ready { 0xFFFFFF } else { DIM }, .Bold, .Centre, 0.0)
+    m.offer(f, Control { id: PLAY, role: "button", label: "Play", off: !ready, x: f.x, y: go, w: f.w, h: 56.0 })
+    m.ring(mut p, PLAY, f.x, go, f.w, 56.0)
+    go + 56.0
+}
+
+/// A tick box or a round choice with its text.
+priv fn Menu.choice(mut m: Menu, mut p: bloody.draw.Pen, f: Frame, y: f32, id: u32, text: str, on: bool, round: bool) -> f32 {
+    let tall = std.f32.max(37.0, m.wrap(text, TEXT, f.w - 28.0).len().to_f32() * LINE + 12.0)
+    let mid = y + 18.5
+    let r = if round { 10.0 } else { 4.0 }
+    p.slab(f.x, mid - 10.0, 20.0, 20.0, r, if on { BLOOD } else { SLAB })
+    p.edge(f.x + 1.0, mid - 9.0, 18.0, 18.0, r - 1.0, if m.hover == id { 0xFFFFFF } else { BONE }, 2.0, 0.0)
+    if on {
+        if round { p.disc(f.x + 10.0, mid, 4.5, 0xFFFFFF) } else {
+            p.trace([(f.x + 5.0, mid), (f.x + 8.5, mid + 4.0), (f.x + 15.0, mid - 4.5)])
+            p.line(0xFFFFFF, 2.8)
+        }
+    }
+    m.lines(mut p, text, f.x + 28.0, y + 6.0, f.w - 28.0, BONE)
+    m.offer(f, Control { id: id, role: if round { "radio" } else { "checkbox" }, label: text.clone(), on: on, x: f.x, y: y, w: f.w, h: tall })
+    m.ring(mut p, id, f.x, y + 2.0, f.w, tall - 4.0)
+    y + tall
+}
+
+priv fn Menu.show_options(mut m: Menu, mut p: bloody.draw.Pen, f: Frame, from: f32) -> f32 {
+    let y = from
+    p.label("Style", f.x, y + LINE / 2.0, TEXT, BONE, .Bold, .Left, 0.0)
+    let strum = m.strums()
+    y = m.choice(mut p, f, y + LINE + 4.0, STYLE, "Tap: press the fret on time", !strum, true)
+    y = m.choice(mut p, f, y, STYLE + 1, "Strum: hold frets, then Enter or an up/down arrow", strum, true) + 14.0
+
+    p.label("Fret keys (click one, then press a key)", f.x, y + LINE / 2.0, TEXT, BONE, .Bold, .Left, f.w)
+    y += LINE + 4.0
+    let names = m.key_names()
+    let w = (f.w - 24.0) / 5.0
+    for i in 0..5 {
+        let x = f.x + i.to_f32() * (w + 6.0)
+        let id = KEY + i.to_u32()
+        let waiting = false
+        if m.binding is .Some(l) { waiting = l == i }
+        p.slab(x, y, w, 46.0, 6.0, bloody.draw.lane_color(i))
+        p.alpha(0.33)
+        p.slab(x, y + 41.0, w, 5.0, 2.5, 0x000000)
+        p.alpha(1.0)
+        p.label(if waiting { "?" } else { names[i].clone() }, x + w / 2.0, y + 21.0, TEXT, INK, .Bold, .Centre, w - 6.0)
+        if waiting { p.edge(x - 1.5, y - 1.5, w + 3.0, 49.0, 7.0, 0xFFFFFF, 3.0, 0.0) } else { m.ring(mut p, id, x, y, w, 46.0) }
+        m.offer(f, Control { id: id, role: "button", label: if waiting { "Fret ${i + 1}: press a key" } else { "Fret ${i + 1} key: ${names[i]}" }, x: x, y: y, w: w, h: 46.0 })
+    }
+    y += 60.0
+
+    let labels: Vec<str> = ["Note speed", "Timing offset", "Music volume", "Effects volume"]
+    for i in 0..4 {
+        let id = SPEED + i.to_u32()
+        let v = m.amount(id)
+        let (low, high, step) = range(id)
+        let shown = match i {
+            0 => "${(v * 10.0).round().to_u64() / 10}.${(v * 10.0).round().to_u64() % 10}×",
+            1 => "${v.round().to_i64()} ms",
+            _ => "${(v * 100.0).round().to_u64()}%",
+        }
+        p.label(labels[i], f.x, y + LINE / 2.0, TEXT, BONE, .Regular, .Left, 0.0)
+        p.label(shown, f.x + f.w, y + LINE / 2.0, TEXT, BONE, .Regular, .Right, 0.0)
+        let mid = y + LINE + 16.0
+        let x = f.x + 10.0 + (f.w - 20.0) * (v - low) / (high - low)
+        p.slab(f.x, mid - 3.0, f.w, 6.0, 3.0, RUST)
+        p.slab(f.x, mid - 3.0, x - f.x, 6.0, 3.0, BLOOD)
+        p.disc(x, mid, 10.0, if m.hover == id { 0xFFFFFF } else { BONE })
+        m.offer(f, Control { id: id, role: "slider", label: "${labels[i]}, $shown", value: v, low: low, high: high, step: step, x: f.x, y: y + LINE, w: f.w, h: 32.0 })
+        m.ring(mut p, id, f.x, y + LINE, f.w, 32.0)
+        y += LINE + 46.0
+    }
+
+    let nofail = m.set.nofail
+    let auto = m.set.auto
+    y = m.choice(mut p, f, y, NOFAIL, "No fail: play on at zero blood", nofail, false)
+    y = m.choice(mut p, f, y, AUTO, "Let the skeleton play (no score saved)", auto, false) + 14.0
+    let help = "Hit every bone-white skull in a run to earn rage. At half full, Space doubles your score. Esc pauses. Raise the offset if you keep hitting late."
+    let tall = m.lines(mut p, help, f.x, y, f.w, DIM)
+    m.offer(f, Control { id: HELP, role: "text", label: help, x: f.x, y: y, w: f.w, h: tall })
+    y + tall
+}

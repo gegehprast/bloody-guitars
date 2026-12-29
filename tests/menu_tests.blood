@@ -1,0 +1,97 @@
+namespace bloody.menu_tests
+
+const OLD: str = "{\"mode\":\"strum\",\"speed\":1.4,\"offset\":-35,\"music\":0.25,\"effects\":0,\"nofail\":true,\"auto\":false,\"level\":3,\"song\":\"a.mp3:9\",\"keys\":{\"tap\":[\"KeyQ\",\"KeyS\",\"KeyJ\",\"KeyK\",\"KeyL\"],\"strum\":[\"Digit1\",\"KeyS\",\"KeyD\",\"Semicolon\",\"KeyG\"]}}"
+
+// A drawn menu on a wide window, with the demo and one added song.
+priv fn opened(w: f32, h: f32) -> bloody.menu.Menu {
+    let m = bloody.menu.Menu.new()
+    m.setlist("{\"songs\":[{\"name\":\"Tést\",\"artist\":\"\",\"best\":[-1,88,-1,-1]},{\"name\":\"Coffin Polish\",\"artist\":\"The house band\",\"best\":[-1,-1,-1,-1],\"fixed\":true}],\"at\":0}")
+    m.stage(1, 0.0, 0.0)
+    redraw(mut m, w, h)
+    m
+}
+
+priv fn redraw(mut m: bloody.menu.Menu, w: f32, h: f32) {
+    let pen = bloody.draw.Pen { out: [] }
+    m.show(mut pen, bloody.draw.view(0, w, h), bloody.chart.empty(), 0.016)
+}
+
+priv fn named(m: bloody.menu.Menu, id: u32) -> str {
+    for c in m.controls { if c.id == id { return c.label.clone() } }
+    ""
+}
+
+test "settings saved by the old menu still load" {
+    let m = bloody.menu.Menu.new()
+    m.restore(OLD)
+    assert m.strums() && m.set.level == 3 && m.set.offset == -35.0 && m.set.song == "a.mp3:9"
+    assert m.key_names()[0] == "1" && m.key_names()[3] == ";"
+    let again = bloody.menu.Menu.new()
+    again.restore(m.saved())
+    assert again.saved() == m.saved()
+}
+
+test "broken settings are ignored" {
+    let plain = bloody.menu.Menu.new().saved()
+    for text in ["", "null", "{", "{\"level\":\"x\"}", "{\"keys\":{\"tap\":[],\"strum\":[]}}"] {
+        let m = bloody.menu.Menu.new()
+        m.restore(text)
+        assert m.saved() == plain
+    }
+}
+
+test "a new fret key swaps with the fret that had it" {
+    let m = bloody.menu.Menu.new()
+    assert !m.bind("KeyZ")
+    m.press(30)
+    assert m.bind("KeyL")
+    assert m.key_names()[0] == "L" && m.key_names()[4] == "A"
+    m.press(31)
+    assert m.bind("Escape")
+    assert m.key_names()[1] == "S" && !m.bind("KeyZ")
+}
+
+test "play waits for a song" {
+    let m = opened(1280.0, 760.0)
+    assert m.press(2) == 0
+    m.stage(2, 65.0, 120.0)
+    assert m.status == "1:05, about 120 bpm"
+    assert m.press(2) == 0x20000
+    assert m.press(100) == 0x40000 && m.press(101) == 0x50000
+    assert m.press(900) == 0
+}
+
+test "arrows go round the difficulties" {
+    let m = bloody.menu.Menu.new()
+    assert m.turn(13, true) == 10 && m.set.level == 0
+    assert m.turn(10, false) == 13 && m.set.level == 3
+    assert m.turn(20, true) == 21 && m.strums()
+}
+
+test "controls carry names and stay on the page" {
+    for size in [(1280.0f32, 760.0f32), (390.0, 800.0)] {
+        let m = opened(size.0, size.1)
+        m.press(3)
+        redraw(mut m, size.0, size.1)
+        assert named(m, 100) == "Tést, Unknown artist"
+        assert named(m, 103) == "" && named(m, 11) == "Difficulty: Medium, best 88%"
+        for c in m.controls {
+            assert !c.label.is_empty() && c.w > 0.0 && c.h >= 1.0
+            assert c.x >= 0.0 && c.x + c.w <= size.0 && c.y >= 0.0 && c.y + c.h <= size.1
+        }
+    }
+}
+
+test "focus scrolls a control into view" {
+    let m = opened(390.0, 800.0)
+    m.press(3)
+    redraw(mut m, 390.0, 800.0)
+    m.look_at(51)
+    for _ in 0..60 { redraw(mut m, 390.0, 800.0) }
+    let tall: f32 = 0.0
+    for c in m.controls { if c.id == 51 { tall = c.h } }
+    assert m.scroll > 0.0 && tall > 30.0
+    let settled = m.rev
+    redraw(mut m, 390.0, 800.0)
+    assert m.rev == settled
+}

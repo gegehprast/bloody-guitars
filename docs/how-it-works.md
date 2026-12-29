@@ -1,0 +1,147 @@
+# How Bloody Guitars works
+
+This explains how a song file becomes a playable game, and where to look in the code. You don't need to know Blood or audio processing to follow it.
+
+## The big picture
+
+The game has two halves:
+
+- **Blood** (`src/`) makes every decision: which notes to play, whether you hit them, how the score moves, what each frame looks like, and everything about the menu. It is compiled to WebAssembly.
+- **JavaScript** (`web/host.js`) does what a browser doesn't let WebAssembly do directly: read files, decode MP3s, play sound, receive key presses, store songs and draw on the canvas. The score display, pause box and results box are ordinary HTML that it fills in.
+
+```mermaid
+flowchart TD
+    file[Song file] --> decode[Browser decodes it to samples]
+    decode --> analyse["Blood finds the notes<br>(chart.blood, in a worker)"]
+    analyse --> chart[Chart: beats and four difficulties]
+    chart --> rules["Blood runs the round<br>(round.blood)"]
+    input[Keys, touch, gamepad] --> rules
+    clock[Audio clock] --> rules
+    rules --> draw["Blood describes each frame<br>(draw.blood)"]
+    draw --> canvas[JavaScript draws it on the canvas]
+    rules --> sound[JavaScript plays miss sounds]
+```
+
+Songs never leave the device. There is no server.
+
+## From song to notes
+
+This is `generate` in `src/chart.blood`. It runs in a background worker so the page doesn't freeze.
+
+1. **Decode.** The browser turns the file into raw samples, and `host.js` mixes the channels down to one.
+2. **Measure the frequencies.** A Fast Fourier Transform (`src/fft.blood`) works out how much of each frequency is present, about 100 times a second. The result is grouped into 48 bands from bass to treble.
+3. **Find the attacks.** When a string is plucked or a drum is hit, energy jumps in some bands. Adding up those jumps gives a curve whose peaks, called *onsets*, are possible notes.
+4. **Find the beat.** The curve is compared with delayed copies of itself. The delay that matches best is the time between beats, with a preference for tempos near 125 bpm. A second pass places each beat so that it lands on strong attacks while keeping steady time.
+5. **Find the pitch.** For each onset, the sound just before it is subtracted from the sound just after it, leaving mostly the new note. The pitch whose first four harmonics are strongest wins.
+6. **Choose notes for each difficulty.** Onsets on the beat count for more. The strongest are taken first, up to a limit for every four seconds. Louder passages have a higher limit.
+7. **Pick the lanes.** A note's pitch is ranked against the notes within six seconds of it: low pitches go left, high ones right. A rising melody therefore moves right in any key. Long repeats on one lane are broken up.
+8. **Add the extras.** Notes that keep ringing become holds, and the strongest become chords. About every 22 seconds, two bars become a bone-white rage phrase.
+
+The analysis hears the whole mix, not a separate guitar track, so a chart may follow the drums or the singer. A song always gives the same chart.
+
+### Difficulty
+
+`levels()` in `src/chart.blood` holds the settings:
+
+| Level | Lanes | Notes per second, at most* | Shortest gap | Chords, about |
+|---|---|---|---|---|
+| Easy | 3 | 1.5 | 0.40 s | none |
+| Medium | 4 | 2.7 | 0.24 s | 8% |
+| Hard | 5 | 4.4 | 0.14 s | 15% |
+| Expert | 5 | 7.0 | 0.09 s | 22%, some with three notes |
+
+\* The loudest passages can go 10% over this. Notes added to make chords are extra.
+
+## Playing a round
+
+The rules are in `src/round.blood`.
+
+**Timing.** Notes are placed in song time, so the game must know exactly what you are hearing. The browser's audio clock is accurate but moves in small steps, so `host.js` follows it with the smoother page clock. It then subtracts the sound delay the browser reports and the player's own timing offset.
+
+**Judging.** A press is matched to the closest waiting note in its lane:
+
+| Distance from the note | Result | Points |
+|---|---|---|
+| under 35 ms | Brutal | 100 |
+| under 70 ms | Bloody good | 75 |
+| under 110 ms | Early or Late | 50 |
+| 110 ms or more | Miss | 0 |
+
+In tap mode, pressing the key plays the note. In strum mode you hold the right keys and strum, and a finger that lands up to 60 ms after the strum still counts.
+
+**Streaks.** The multiplier grows by one for every 10 notes in a row, up to 4×. Holds pay extra points for as long as they are held.
+
+**Blood** is your health. It starts at 70%, rises with each hit and falls with each miss, faster on harder levels. At zero the round ends, unless failing is turned off. A stray press also costs a little, but not when no note is near.
+
+**Rage.** Hitting every note of a bone-white phrase fills a quarter of the rage bar. From half full you can unleash it to double the multiplier. A full bar lasts 16 seconds.
+
+## Drawing a frame
+
+Blood can't touch the canvas, so it writes a list of numbers instead. Each drawing step is a code followed by its values. For example, `3, x, y` means "draw a line to x, y". The `Pen` methods in `src/draw.blood` write the list, and `replay` in `web/host.js` carries it out.
+
+> **These two must stay in step.** If you add or change a code in one, change the other too.
+
+Things that don't change every frame (the backdrop, crowd rows and skull notes) are drawn once, kept as images and stamped into place.
+
+- `neck` draws the lanes and notes in perspective. A note's distance is the time left until it is due.
+- `string_light` draws the beam on a pressed string.
+- `dance` chooses the skeleton's pose from the beat, how busy the song is, misses and rage.
+- `fans` moves the crowd.
+
+If the system asks for reduced motion, the skeleton and crowd stop dancing and the string effects are simpler.
+
+## The menu
+
+The menu is in `src/menu.blood`. It holds the settings and the setlist, lays out and draws every part with the same `Pen`, and handles scrolling and changing keys.
+
+A canvas is only a picture, so on its own it wouldn't work with the Tab key or a screen reader, and couldn't open the file picker. To fix that, Blood also gives the page a list of its controls: what each one is, its label and where it is. `syncMenu` in `web/host.js` keeps an invisible HTML button or slider over each. When you use one, JavaScript passes its number to `bg_menu_press`, and Blood decides what happens. Sometimes it asks for something only the page can do, such as opening the file picker or starting the music.
+
+## The built-in song
+
+"Coffin Polish" isn't a recording. `src/band.blood` creates it when the page loads: guitars from saw waves pushed through distortion, drums from falling tones and bursts of noise. The game then analyses it like any other song.
+
+## How the two halves talk
+
+`src/web.blood` lists every function the page can call. All their names start with `bg_`. The main ones are:
+
+| Function | What it does |
+|---|---|
+| `bg_analyse` | Turns samples into a chart |
+| `bg_load`, `bg_start` | Loads a chart, starts a round |
+| `bg_press`, `bg_release`, `bg_strum`, `bg_rage` | Passes on the player's input |
+| `bg_tick` | Moves the round to the current song time |
+| `bg_events` | Reports what JavaScript must act on: a clunk, muffled music, death or the end |
+| `bg_status` | Gives the score, streak, blood and rage for the display |
+| `bg_frame` | Writes the drawing list for one frame |
+| `bg_menu_press`, `bg_menu_slide` | Uses a button or slider in the menu |
+| `bg_menu_controls` | Lists the menu's controls for the page |
+
+JavaScript lends Blood a block of memory, and Blood writes its answer there.
+
+On each frame while you play, the page calls `bg_tick`, `bg_events`, `bg_status` and `bg_frame`, then draws the result. Key presses are sent as they happen, with the time of the press, so a slow frame doesn't spoil your timing.
+
+## What is saved
+
+Everything stays in the browser. Added songs go in IndexedDB. Settings and best scores go in local storage. Blood writes the settings as JSON and reads them back. Charts aren't saved: they are made again each time a song is chosen. Autoplay and failed rounds don't count as best scores.
+
+## Changing the game
+
+| To change | Look at |
+|---|---|
+| How many notes there are | `levels()` in `src/chart.blood` |
+| Timing windows | `WINDOW`, `GOOD` and `BRUTAL` in `src/round.blood` |
+| Points and blood | `Round.hit` and `Round.lose` in `src/round.blood` |
+| The skeleton's moves | `dance` and `guitarist` in `src/draw.blood` |
+| The string lights | `string_light` in `src/draw.blood`, `Round.shimmer` in `src/round.blood` |
+| The built-in song | `src/band.blood` |
+| The menu | `src/menu.blood` |
+| The pause and results boxes | `web/index.html`, `web/style.css`, `web/host.js` |
+
+After changing Blood code:
+
+    blood test      # runs tests/
+    ./build.sh      # compiles src/ and writes web/bloody.wasm.js
+
+Then reload `web/index.html`. The compiled code is stored as text inside `web/bloody.wasm.js` so that the page works when opened straight from disk. Don't edit that file by hand.
+
+Changes to `web/` only need a reload.
