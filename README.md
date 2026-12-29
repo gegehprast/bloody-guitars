@@ -82,3 +82,5 @@ The drawing codes in `Pen` (`src/draw.blood`) and `replay` (`web/host.js`) must 
 ## License
 
 [MIT](LICENSE)
+
+The fonts are [New Rocker](https://fonts.google.com/specimen/New+Rocker) for the title and [Barlow Condensed](https://fonts.google.com/specimen/Barlow+Condensed) for the rest, both under the SIL Open Font License. They load from Google Fonts. The icon is the B of New Rocker.

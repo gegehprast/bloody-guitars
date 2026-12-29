@@ -23,7 +23,9 @@ priv fn kind_of(name: str) -> str {
     match name {
         "index.html" => "text/html; charset=utf-8",
         "style.css" => "text/css; charset=utf-8",
-        "preview.png" => "image/png",
+        "preview.png" | "apple-touch-icon.png" => "image/png",
+        "favicon.svg" => "image/svg+xml",
+        "favicon.ico" => "image/x-icon",
         "host.js" | "bloody.wasm.js" => "text/javascript; charset=utf-8",
         _ => "",
     }
