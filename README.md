@@ -21,6 +21,7 @@ Needs Blood 0.0.26, Clang and `wasm-ld`.
 - `src/round.blood`: judging, scoring, blood, rage and holds.
 - `src/draw.blood`: all artwork, recorded as a list of canvas operations.
 - `src/web.blood`: the functions exported to the page.
+- `tests/`: one test file per module, run by `blood test`.
 - `web/host.js`: what a browser only gives JavaScript: files, audio output, input events, storage, the menu, and replaying the drawing list.
 
 The drawing codes in `Pen` (`src/draw.blood`) and `replay` (`web/host.js`) must stay in step.

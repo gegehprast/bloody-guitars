@@ -1,6 +1,5 @@
-namespace bloody.tests
+namespace bloody.round_tests
 
-// A rising scale of plucked notes, four a second from t = 1.
 priv fn scale() -> Vec<f32> {
     let x: Vec<f32> = Vec.filled(44100 * 12, 0.0)
     let pitches: Vec<f32> = [52.0, 55.0, 57.0, 59.0, 62.0, 64.0, 67.0, 69.0]
@@ -12,34 +11,6 @@ priv fn scale() -> Vec<f32> {
         }
     }
     x
-}
-
-test "notes land on the plucks and follow the tune" {
-    let c = bloody.chart.generate(scale(), 44100.0)
-    assert c.bpm == 120.0
-    let on_time: u64 = 0
-    for n in c.levels[2] { if ((n.t * 4.0).round() / 4.0 - n.t).abs() < 0.02 { on_time += 1 } }
-    assert c.levels[2].len() >= 35
-    assert on_time * 10 >= c.levels[2].len() * 9
-    assert c.levels[0].len() < c.levels[2].len()
-    for n in c.levels[0] { assert n.lane < 3 }
-}
-
-test "silence and scraps make no notes" {
-    for n in [0u64, 1, 300, 5000, 100000] {
-        let x: Vec<f32> = Vec.filled(n, 0.0)
-        for l in bloody.chart.generate(x, 44100.0).levels { assert l.len() == 0 }
-    }
-}
-
-test "a chart survives packing" {
-    let c = bloody.chart.generate(scale(), 44100.0)
-    let d = bloody.chart.unpack(bloody.chart.pack(c))
-    assert d.beats.len() == c.beats.len()
-    for l in 0..4 {
-        assert d.levels[l].len() == c.levels[l].len()
-        for i in 0..d.levels[l].len() { assert d.levels[l][i].lane == c.levels[l][i].lane && d.levels[l][i].t == c.levels[l][i].t }
-    }
 }
 
 priv fn song(notes: [(f32, u64, f32)]) -> bloody.chart.Chart {
