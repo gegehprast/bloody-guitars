@@ -1,0 +1,335 @@
+namespace bloody.round
+
+// The rules: judging, scoring, blood, rage and holds. Times are song seconds.
+
+const WINDOW: f32 = 0.11
+const BRUTAL: f32 = 0.035
+const GOOD: f32 = 0.07
+
+const BONE: u32 = 0xF3E3C6
+const BILE: u32 = 0xF4C52C
+const SORE: u32 = 0xFF8A70
+
+// Things the page must act on after a call: see `Game.events`.
+const CLUNK: u32 = 1
+const DULL: u32 = 2
+const DIED: u32 = 4
+const FINISHED: u32 = 8
+
+@derive(Copy, Eq)
+pub enum Mark { Waiting, Hit, Missed }
+
+@derive(Copy)
+pub struct Live { t: f32, lane: u64, dur: f32, phrase: i64, mark: Mark = .Waiting, hold: bool = false, paid: f32 = 0.0 }
+
+@derive(Copy)
+pub struct Phrase { left: u64, clean: bool }
+
+@derive(Copy)
+pub struct Spark { x: f32, y: f32, vx: f32, vy: f32, r: f32, life: f32, color: u32 }
+
+@derive(Copy)
+pub struct Rules { strum: bool = false, nofail: bool = false, calm: bool = false, touch: bool = false, speed: f32 = 1.0 }
+
+/// One go at a song.
+pub struct Round {
+    level: u64 = 0
+    auto: bool = false
+    notes: Vec<Live>
+    phrases: Vec<Phrase>
+    first: u64 = 0
+    score: f64 = 0.0
+    streak: u64 = 0
+    longest: u64 = 0
+    hits: u64 = 0
+    misses: u64 = 0
+    brutal: u64 = 0
+    errors: Vec<f32>
+    blood: f32 = 0.7
+    rage: f32 = 0.0
+    raging: bool = false
+    now: f32 = -3.0
+    word: str
+    word_color: u32 = 0
+    word_at: f32 = -9.0
+    strummed: f32 = -9.0
+    pending: Option<f32> = .None
+    fret: f32 = 0.5
+    over: bool = false
+    dead: bool = false
+    held: Vec<bool>
+    flash: Vec<f32>
+    bursts: Vec<(u64, u64, bool)>
+}
+
+pub struct Game {
+    rules: Rules
+    chart: bloody.chart.Chart
+    view: bloody.draw.View
+    live: bool
+    round: Round
+    sparks: Vec<Spark>
+    beat: u64
+    seed: u32
+    events: u32
+}
+
+pub fn Game.new() -> Game {
+    Game { rules: Rules {}, chart: bloody.chart.empty(), view: bloody.draw.view(0, 1.0, 1.0), live: false, round: blank(), sparks: [], beat: 0, seed: 7, events: 0 }
+}
+
+priv fn blank() -> Round {
+    Round { notes: [], phrases: [], errors: [], word: "", held: Vec.filled(5, false), flash: Vec.filled(5, 0.0), bursts: [] }
+}
+
+pub fn start(c: bloody.chart.Chart, level: u64, auto: bool) -> Round {
+    let notes: Vec<Live> = []
+    let phrases: Vec<Phrase> = []
+    for n in c.levels[level] {
+        notes.push(Live { t: n.t, lane: n.lane, dur: n.dur, phrase: n.phrase })
+        if n.phrase >= 0 {
+            while phrases.len() <= n.phrase.to_u64() { phrases.push(Phrase { left: 0, clean: true }) }
+            phrases[n.phrase.to_u64()].left += 1
+        }
+    }
+    Round { level: level, auto: auto, notes: notes, phrases: phrases, ..blank() }
+}
+
+pub fn Round.multiplier(r: Round) -> u64 { std.num.min(4, 1 + r.streak / 10) * (if r.raging { 2 } else { 1 }) }
+
+priv fn Round.say(mut r: Round, word: str, color: u32, t: f32) {
+    r.word = word.clone()
+    r.word_color = color
+    r.word_at = t
+}
+
+priv fn Round.hit(mut r: Round, i: u64, t: f32) {
+    let n = r.notes[i]
+    let late = t - n.t
+    let off = late.abs()
+    r.notes[i].mark = .Hit
+    r.notes[i].hold = n.dur > 0.0
+    r.hits += 1
+    r.streak += 1
+    r.longest = std.num.max(r.longest, r.streak)
+    r.errors.push(late)
+    let points: f64 = if off < BRUTAL { 100.0 } else if off < GOOD { 75.0 } else { 50.0 }
+    r.score += points * r.multiplier().to_f64()
+    if off < BRUTAL {
+        r.brutal += 1
+        r.say("Brutal", BONE, t)
+    } else if off < GOOD { r.say("Bloody good", BONE, t) }
+    else { r.say(if late > 0.0 { "Late" } else { "Early" }, BILE, t) }
+    r.blood = std.f32.min(1.0, r.blood + (if r.raging { 0.03 } else { 0.013 }))
+    r.strummed = t
+    r.fret = 1.0 - n.lane.to_f32() / 4.0
+    if n.phrase >= 0 {
+        let p = n.phrase.to_u64()
+        r.phrases[p].left -= 1
+        if r.phrases[p].left == 0 && r.phrases[p].clean {
+            r.rage = std.f32.min(1.0, r.rage + 0.25)
+            r.say("Rage earned", BILE, t)
+        }
+    }
+    r.flash[n.lane] = 1.0
+    r.bursts.push((n.lane, 14, n.phrase >= 0))
+}
+
+/// Break the streak and lose blood. Returns the events it caused.
+priv fn Round.stumble(mut r: Round, t: f32, cost: f32, nofail: bool) -> u32 {
+    let events = if r.streak >= 10 { DULL | CLUNK } else { DULL }
+    r.streak = 0
+    r.blood -= cost
+    r.say("Miss", SORE, t)
+    if r.blood <= 0.0 {
+        r.blood = 0.0
+        if !nofail && !r.auto && !r.over {
+            r.over = true
+            r.dead = true
+            events = events | DIED
+        }
+    }
+    events
+}
+
+priv fn Round.lose(mut r: Round, i: u64, t: f32, nofail: bool) -> u32 {
+    r.notes[i].mark = .Missed
+    r.misses += 1
+    if r.notes[i].phrase >= 0 {
+        let p = r.notes[i].phrase.to_u64()
+        r.phrases[p].left -= 1
+        r.phrases[p].clean = false
+    }
+    let costs: Vec<f32> = [0.02, 0.028, 0.034, 0.038]
+    r.stumble(t, costs[r.level], nofail)
+}
+
+/// Nothing to play around `t`, so a stray press is harmless noodling.
+priv fn Round.quiet(r: Round, t: f32) -> bool {
+    for i in r.first..r.notes.len() {
+        let n = r.notes[i]
+        if n.t > t + 0.4 { break }
+        if n.mark == .Waiting && (n.t - t).abs() < 0.4 { return false }
+    }
+    true
+}
+
+/// The waiting note in `lane` closest to `t`.
+priv fn Round.target(r: Round, lane: u64, t: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let reach = WINDOW
+    for i in r.first..r.notes.len() {
+        let n = r.notes[i]
+        if n.t >= t + WINDOW { break }
+        if n.mark == .Waiting && n.lane == lane && (n.t - t).abs() < reach {
+            reach = (n.t - t).abs()
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+priv fn Round.stray(mut r: Round, t: f32, nofail: bool) -> u32 {
+    if r.quiet(t) { CLUNK } else { CLUNK | r.stumble(t, 0.012, nofail) }
+}
+
+/// Strum mode: play the first chord whose frets are held.
+priv fn Round.strike(mut r: Round, t: f32) -> bool {
+    let i = r.first
+    while i < r.notes.len() && r.notes[i].t < t + WINDOW {
+        // Notes of one chord sit side by side with the same time.
+        let end = i + 1
+        while end < r.notes.len() && r.notes[end].t == r.notes[i].t { end += 1 }
+        if r.notes[i].mark == .Waiting && (r.notes[i].t - t).abs() < WINDOW {
+            let fits = true
+            for lane in 0..5 {
+                let wanted = false
+                let highest: u64 = 0
+                for k in i..end {
+                    if r.notes[k].lane == lane { wanted = true }
+                    highest = std.num.max(highest, r.notes[k].lane)
+                }
+                // Under a single note, lower frets may stay down. Chords must match.
+                let spare = end - i == 1 && lane < highest
+                if r.held[lane] != wanted && !(r.held[lane] && spare) { fits = false }
+            }
+            if fits {
+                for k in i..end { r.hit(k, t) }
+                return true
+            }
+        }
+        i = end
+    }
+    false
+}
+
+pub fn Round.press(mut r: Round, lane: u64, t: f32, rules: Rules) -> u32 {
+    if r.over || r.auto || r.held[lane] { return 0 }
+    r.held[lane] = true
+    if rules.strum {
+        // The strum may have come a moment before the fret.
+        if r.pending is .Some(_) { if r.strike(t) { r.pending = .None } }
+        return 0
+    }
+    match r.target(lane, t) {
+        .Some(i) => {
+            r.hit(i, t)
+            0
+        }
+        .None => r.stray(t, rules.nofail),
+    }
+}
+
+pub fn Round.release(mut r: Round, lane: u64) {
+    r.held[lane] = false
+    if r.auto { return }
+    for i in r.first..r.notes.len() {
+        if r.notes[i].t > r.now + 1.0 { break }
+        if r.notes[i].lane == lane { r.notes[i].hold = false }
+    }
+}
+
+pub fn Round.strum(mut r: Round, t: f32) {
+    if r.over || r.auto { return }
+    if !r.strike(t) { r.pending = .Some(t) }
+}
+
+pub fn Round.unleash(mut r: Round) {
+    if r.over || r.raging || r.rage < 0.5 { return }
+    r.raging = true
+    r.say("Blood rage", BILE, r.now)
+}
+
+/// Move the round on to song time `t`.
+pub fn Round.tick(mut r: Round, t: f32, length: f32, rules: Rules) -> u32 {
+    let dt = std.f32.clamp(t - r.now, 0.0, 0.1)
+    r.now = t
+    if r.over { return 0 }
+    let events: u32 = 0
+    if r.pending is .Some(at) {
+        if t - at > 0.06 {
+            r.pending = .None
+            events = events | r.stray(at, rules.nofail)
+        }
+    }
+    for i in r.first..r.notes.len() {
+        if r.notes[i].t > t + 0.2 || r.over { break }
+        if r.notes[i].mark == .Waiting {
+            let due = r.notes[i].t
+            if r.auto && t >= due { r.hit(i, due) } else if t > due + WINDOW { events = events | r.lose(i, t, rules.nofail) }
+        }
+        let n = r.notes[i]
+        if n.hold {
+            let paid = std.f32.clamp((t - n.t) / n.dur, 0.0, 1.0)
+            r.score += ((paid - n.paid) * n.dur * 120.0).to_f64() * r.multiplier().to_f64()
+            r.notes[i].paid = paid
+            r.notes[i].hold = paid < 1.0
+            r.flash[n.lane] = std.f32.max(r.flash[n.lane], 0.7)
+            r.strummed = t
+            // A steady drip of blood while the string rings.
+            if (t * 25.0).floor() != ((t - dt) * 25.0).floor() { r.bursts.push((n.lane, 1, false)) }
+        }
+    }
+    while r.first < r.notes.len() && r.notes[r.first].mark != .Waiting && r.notes[r.first].t + r.notes[r.first].dur < t - 0.3 { r.first += 1 }
+    if r.raging {
+        r.rage -= dt / 16.0
+        if r.rage <= 0.0 {
+            r.rage = 0.0
+            r.raging = false
+        }
+    }
+    if t > length + 0.4 && !r.over {
+        r.over = true
+        events = events | FINISHED
+    }
+    events
+}
+
+pub fn Round.percent(r: Round) -> u64 { r.hits * 100 / std.num.max(r.notes.len(), 1) }
+
+pub fn Round.skulls(r: Round) -> u64 {
+    if r.dead { return 0 }
+    let p = r.percent()
+    if p >= 95 { 5 } else if p >= 88 { 4 } else if p >= 75 { 3 } else if p >= 60 { 2 } else { 1 }
+}
+
+pub fn Round.verdict(r: Round) -> str {
+    if r.dead { return "You bled out" }
+    if r.hits == r.notes.len() { return "Flawless slaughter" }
+    match r.skulls() {
+        5 => "Merciless",
+        4 => "Savage",
+        3 => "Solid carnage",
+        2 => "Rough cut",
+        _ => "You lived",
+    }
+}
+
+/// The middle timing error in milliseconds, or 0 with too few hits to tell.
+pub fn Round.lateness(r: Round) -> f32 {
+    if r.auto || r.errors.len() <= 15 { return 0.0 }
+    let sorted: Vec<f32> = []
+    for e in r.errors { sorted.push(e) }
+    sorted.sort()
+    (sorted[sorted.len() / 2] * 1000.0).round()
+}

@@ -1,0 +1,148 @@
+namespace bloody.web
+
+// Everything the page can call. A game lives behind the handle from `bg_new`;
+// results are written into buffers the page lends, and the return value is how
+// many numbers were written (0 when the buffer is too small).
+
+priv fn give(from: [f32], mut out: [f32]) -> u32 {
+    if from.len() > out.len() { return 0 }
+    for i in 0..from.len() { out[i] = from[i] }
+    from.len().to_u32()
+}
+
+// ---------- in the worker ----------
+
+@export("bg_analyse")
+pub fn analyse(samples: [f32], rate: f32, mut out: [f32]) -> u32 {
+    give(bloody.chart.pack(bloody.chart.generate(samples, rate)), mut out)
+}
+
+@export("bg_demo_length")
+pub fn demo_length() -> u32 { bloody.band.length().to_u32() }
+
+@export("bg_demo")
+pub fn demo(mut left: [f32], mut right: [f32]) { bloody.band.play(mut left, mut right) }
+
+// ---------- on the page ----------
+
+@export("bg_new")
+pub fn create() -> u64 { std.hot.box_new(bloody.round.Game.new()) }
+
+@export("bg_load")
+pub fn load(h: u64, chart: [f32]) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.chart = bloody.chart.unpack(chart) } }
+
+@export("bg_rules")
+pub fn rules(h: u64, strum: bool, nofail: bool, calm: bool, touch: bool, speed: f32) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.rules = bloody.round.Rules { strum: strum, nofail: nofail, calm: calm, touch: touch, speed: speed } }
+}
+
+@export("bg_layout")
+pub fn layout(h: u64, screen: u32, w: f32, height: f32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.view = bloody.draw.view(screen, w, height) } }
+
+@export("bg_start")
+pub fn start(h: u64, level: u32, auto: bool) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        g.round = bloody.round.start(g.chart, level.to_u64(), auto)
+        g.live = true
+        g.sparks.clear()
+        g.beat = 0
+        g.events = 0
+    }
+}
+
+@export("bg_quit")
+pub fn quit(h: u64) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.live = false } }
+
+@export("bg_press")
+pub fn press(h: u64, lane: u32, t: f32) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        let rules = g.rules
+        if g.live { g.events = g.events | g.round.press(lane.to_u64(), t, rules) }
+    }
+}
+
+@export("bg_release")
+pub fn release(h: u64, lane: u32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => if g.live { g.round.release(lane.to_u64()) } } }
+
+@export("bg_strum")
+pub fn strum(h: u64, t: f32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => if g.live { g.round.strum(t) } } }
+
+@export("bg_rage")
+pub fn rage(h: u64) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => if g.live { g.round.unleash() } } }
+
+@export("bg_lane_at")
+pub fn lane_at(h: u64, x: f32) -> u32 { std.hot.with_box(h) { g: bloody.round.Game => bloody.draw.lane_at(g.view, x).to_u32() } }
+
+/// Advance to song time `t`.
+@export("bg_tick")
+pub fn tick(h: u64, t: f32) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        let rules = g.rules
+        let length = g.chart.length
+        if g.live { g.events = g.events | g.round.tick(t, length, rules) }
+    }
+}
+
+/// Bits: 1 clunk, 2 dull the music, 4 died, 8 finished. Reading clears them.
+@export("bg_events")
+pub fn events(h: u64) -> u32 {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        let e = g.events
+        g.events = 0
+        e
+    }
+}
+
+/// Score, streak, multiplier, blood, rage, raging, progress, percent, brutal,
+/// misses, longest streak, skulls, lateness in ms, dead, level, autoplay.
+@export("bg_status")
+pub fn status(h: u64, mut out: [f32]) -> u32 {
+    let row: Vec<f32> = std.hot.with_box(h) { g: bloody.round.Game =>
+        if !g.live { return [] }
+        [
+            g.round.score.round().to_f32(), g.round.streak.to_f32(), g.round.multiplier().to_f32(), g.round.blood, g.round.rage, if g.round.raging { 1.0 } else { 0.0 },
+            std.f32.clamp(g.round.now / g.chart.length, 0.0, 1.0), g.round.percent().to_f32(), g.round.brutal.to_f32(), g.round.misses.to_f32(), g.round.longest.to_f32(),
+            g.round.skulls().to_f32(), if g.round.over { g.round.lateness() } else { 0.0 }, if g.round.dead { 1.0 } else { 0.0 }, g.round.level.to_f32(), if g.round.auto { 1.0 } else { 0.0 },
+        ]
+    }
+    give(row, mut out)
+}
+
+@export("bg_verdict")
+pub fn verdict(h: u64, mut out: [u8]) -> u32 {
+    std.hot.with_box(h) { g: bloody.round.Game =>
+        if !g.live { return 0 }
+        let words = g.round.verdict()
+        for i in 0..words.len() { out[i] = words.byte(i) }
+        words.len().to_u32()
+    }
+}
+
+@export("bg_frame")
+pub fn frame(h: u64, screen: u32, clock: f32, dt: f32, resuming: bool, mut out: [f32]) -> u32 {
+    let ops: Vec<f32> = std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        let pen = bloody.draw.Pen { out: Vec.with_capacity<f32>(16384) }
+        bloody.draw.frame(mut pen, mut g, screen, clock, dt, resuming)
+        pen.out
+    }
+    give(ops, mut out)
+}
+
+/// Pictures the page keeps: 0 backdrop, 1 and 2 crowds, 3 to 8 skull notes,
+/// 9 to 14 results with that many skulls won.
+@export("bg_picture")
+pub fn picture(h: u64, which: u32, w: f32, height: f32, mut out: [f32]) -> u32 {
+    let ops: Vec<f32> = std.hot.with_box(h) { g: bloody.round.Game =>
+        let pen = bloody.draw.Pen { out: [] }
+        match which {
+            0 => bloody.draw.backdrop(mut pen, g.view),
+            1 | 2 => bloody.draw.crowd(mut pen, w, height, which.to_u64()),
+            _ => {
+                if which < 9 { bloody.draw.sprite(mut pen, (which - 3).to_u64()) }
+                else { for i in 0..5 { bloody.draw.skull(mut pen, 60.0 + i.to_f32() * 70.0, 40.0, 28.0, if i < (which - 9).to_u64() { 0xE8262E } else { 0x4A151A }, 0.0) } }
+            }
+        }
+        pen.out
+    }
+    give(ops, mut out)
+}

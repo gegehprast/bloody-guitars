@@ -1,0 +1,69 @@
+namespace bloody.fft
+
+/// Tables for an in-place radix-2 transform of `n` points.
+pub struct Plan { n: u64, cos: Vec<f32>, sin: Vec<f32>, rev: Vec<u64> }
+
+pub fn plan(n: u64) -> Plan {
+    let cos: Vec<f32> = []
+    let sin: Vec<f32> = []
+    let rev: Vec<u64> = []
+    for i in 0..n / 2 {
+        let (s, c) = std.f64.sin_cos(std.f64.TAU * i.to_f64() / n.to_f64())
+        cos.push(c.to_f32())
+        sin.push(s.to_f32())
+    }
+    for i in 0..n {
+        let r: u64 = 0
+        let left = i
+        let size = n
+        while size > 1 {
+            r = r * 2 + left % 2
+            left = left / 2
+            size = size / 2
+        }
+        rev.push(r)
+    }
+    Plan { n: n, cos: cos, sin: sin, rev: rev }
+}
+
+pub fn run(p: Plan, mut re: [f32], mut im: [f32]) {
+    for i in 0..p.n {
+        let j = p.rev[i]
+        if j > i {
+            let a = re[i]
+            re[i] = re[j]
+            re[j] = a
+            let b = im[i]
+            im[i] = im[j]
+            im[j] = b
+        }
+    }
+    let size: u64 = 2
+    while size <= p.n {
+        let half = size / 2
+        let step = p.n / size
+        let base: u64 = 0
+        while base < p.n {
+            for j in 0..half {
+                let c = p.cos[j * step]
+                let s = p.sin[j * step]
+                let a = base + j
+                let b = a + half
+                let tr = re[b] * c + im[b] * s
+                let ti = im[b] * c - re[b] * s
+                re[b] = re[a] - tr
+                im[b] = im[a] - ti
+                re[a] = re[a] + tr
+                im[a] = im[a] + ti
+            }
+            base += size
+        }
+        size = size * 2
+    }
+}
+
+pub fn hann(n: u64) -> Vec<f32> {
+    let w: Vec<f32> = []
+    for i in 0..n { w.push(0.5 - 0.5 * std.f32.cos(std.f32.TAU * i.to_f32() / n.to_f32())) }
+    w
+}

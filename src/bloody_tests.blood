@@ -1,0 +1,111 @@
+namespace bloody.tests
+
+// A rising scale of plucked notes, four a second from t = 1.
+priv fn scale() -> Vec<f32> {
+    let x: Vec<f32> = Vec.filled(44100 * 12, 0.0)
+    let pitches: Vec<f32> = [52.0, 55.0, 57.0, 59.0, 62.0, 64.0, 67.0, 69.0]
+    for i in 0..40 {
+        let f = 440.0 * std.f32.exp2((pitches[i % 8] - 69.0) / 12.0)
+        for k in 0..10584 {
+            let now = k.to_f32() / 44100.0
+            x[44100 + i * 11025 + k] = std.f32.sin((now * f).fract() * std.f32.TAU) * std.f32.exp(now * -8.0) * 0.5 * std.f32.min(1.0, k.to_f32() / 50.0)
+        }
+    }
+    x
+}
+
+test "notes land on the plucks and follow the tune" {
+    let c = bloody.chart.generate(scale(), 44100.0)
+    assert c.bpm == 120.0
+    let on_time: u64 = 0
+    for n in c.levels[2] { if ((n.t * 4.0).round() / 4.0 - n.t).abs() < 0.02 { on_time += 1 } }
+    assert c.levels[2].len() >= 35
+    assert on_time * 10 >= c.levels[2].len() * 9
+    assert c.levels[0].len() < c.levels[2].len()
+    for n in c.levels[0] { assert n.lane < 3 }
+}
+
+test "silence and scraps make no notes" {
+    for n in [0u64, 1, 300, 5000, 100000] {
+        let x: Vec<f32> = Vec.filled(n, 0.0)
+        for l in bloody.chart.generate(x, 44100.0).levels { assert l.len() == 0 }
+    }
+}
+
+test "a chart survives packing" {
+    let c = bloody.chart.generate(scale(), 44100.0)
+    let d = bloody.chart.unpack(bloody.chart.pack(c))
+    assert d.beats.len() == c.beats.len()
+    for l in 0..4 {
+        assert d.levels[l].len() == c.levels[l].len()
+        for i in 0..d.levels[l].len() { assert d.levels[l][i].lane == c.levels[l][i].lane && d.levels[l][i].t == c.levels[l][i].t }
+    }
+}
+
+priv fn song(notes: [(f32, u64, f32)]) -> bloody.chart.Chart {
+    let c = bloody.chart.empty()
+    let level: Vec<bloody.chart.Note> = []
+    for n in notes { level.push(bloody.chart.Note { t: n.0, lane: n.1, dur: n.2, phrase: -1 }) }
+    c.levels.push(level)
+    c
+}
+
+test "timing earns points and a stray press breaks the streak" {
+    let rules = bloody.round.Rules {}
+    let r = bloody.round.start(song([(1.0, 0, 0.0), (1.5, 1, 0.0), (2.0, 2, 0.0)]), 0, false)
+    assert r.press(0, 1.01, rules) == 0
+    assert r.score == 100.0
+    r.release(0)
+    assert r.press(1, 1.55, rules) == 0
+    assert r.score == 175.0
+    r.press(4, 1.95, rules)
+    assert r.streak == 0
+    r.tick(2.2, 10.0, rules)
+    assert r.misses == 1
+    assert r.percent() == 66
+}
+
+test "holds pay out only while held" {
+    let rules = bloody.round.Rules {}
+    let r = bloody.round.start(song([(1.0, 0, 1.0)]), 0, false)
+    r.press(0, 1.0, rules)
+    r.tick(1.5, 10.0, rules)
+    assert r.score > 155.0 && r.score < 165.0
+    r.release(0)
+    r.tick(2.0, 10.0, rules)
+    assert r.score < 165.0
+}
+
+test "strumming needs the right frets, but forgives a late finger" {
+    let rules = bloody.round.Rules { strum: true }
+    let r = bloody.round.start(song([(1.0, 1, 0.0), (1.0, 3, 0.0), (2.0, 2, 0.0)]), 0, false)
+    r.press(1, 0.9, rules)
+    r.strum(1.0)
+    assert r.hits == 0
+    r.press(3, 1.03, rules)
+    assert r.hits == 2
+    r.release(3)
+    // Lower frets may stay down under a single note.
+    r.press(2, 1.9, rules)
+    r.strum(2.0)
+    assert r.hits == 3
+}
+
+test "missing everything is fatal unless failing is off" {
+    let notes: Vec<(f32, u64, f32)> = [(1.0 + i.to_f32() * 0.2, 0, 0.0) for i in 0..60]
+    for nofail in [false, true] {
+        let rules = bloody.round.Rules { nofail: nofail }
+        let r = bloody.round.start(song(notes), 0, false)
+        for i in 0..200 { r.tick(i.to_f32() * 0.1, 15.0, rules) }
+        assert r.dead == !nofail
+        assert r.over
+    }
+}
+
+test "autoplay is flawless" {
+    let c = bloody.chart.generate(scale(), 44100.0)
+    let r = bloody.round.start(c, 3, true)
+    for i in 0..900 { r.tick(i.to_f32() / 60.0, c.length, bloody.round.Rules {}) }
+    assert r.verdict() == "Flawless slaughter"
+    assert r.skulls() == 5
+}

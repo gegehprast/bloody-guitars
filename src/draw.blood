@@ -1,0 +1,476 @@
+namespace bloody.draw
+
+// All artwork. A Pen records canvas operations as plain numbers and the page
+// replays them, so every shape, colour and word on the stage is decided here.
+
+const INK: u32 = 0x170507
+const BONE: u32 = 0xF3E3C6
+
+pub fn lane_color(lane: u64) -> u32 {
+    match lane { 0 => 0x58B83C, 1 => 0xE8262E, 2 => 0xF4C52C, 3 => 0x3F90EA, _ => 0xF57F1E }
+}
+
+pub struct Pen { out: Vec<f32> }
+
+// Operation codes. web/host.js replays the same list.
+priv fn Pen.op(mut p: Pen, code: f32, args: [f32]) {
+    p.out.push(code)
+    for a in args { p.out.push(a) }
+}
+fn Pen.path(mut p: Pen) { p.op(1.0, []) }
+fn Pen.from(mut p: Pen, x: f32, y: f32) { p.op(2.0, [x, y]) }
+fn Pen.to(mut p: Pen, x: f32, y: f32) { p.op(3.0, [x, y]) }
+fn Pen.bend(mut p: Pen, cx: f32, cy: f32, x: f32, y: f32) { p.op(4.0, [cx, cy, x, y]) }
+fn Pen.curve(mut p: Pen, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) { p.op(5.0, [ax, ay, bx, by, x, y]) }
+fn Pen.oval(mut p: Pen, x: f32, y: f32, rx: f32, ry: f32, turn: f32) { p.op(6.0, [x, y, std.f32.max(rx, 0.0), std.f32.max(ry, 0.0), turn]) }
+fn Pen.close(mut p: Pen) { p.op(7.0, []) }
+fn Pen.fill(mut p: Pen, color: u32) { p.op(8.0, [color.to_f32()]) }
+fn Pen.line(mut p: Pen, color: u32, width: f32) { p.op(9.0, [color.to_f32(), width]) }
+fn Pen.alpha(mut p: Pen, a: f32) { p.op(10.0, [std.f32.clamp(a, 0.0, 1.0)]) }
+fn Pen.rect(mut p: Pen, x: f32, y: f32, w: f32, h: f32, color: u32) { p.op(11.0, [x, y, w, h, color.to_f32()]) }
+fn Pen.fade(mut p: Pen, x0: f32, y0: f32, x1: f32, y1: f32, from: u32, to: u32) { p.op(12.0, [x0, y0, x1, y1, from.to_f32(), to.to_f32()]) }
+fn Pen.save(mut p: Pen) { p.op(13.0, []) }
+fn Pen.restore(mut p: Pen) { p.op(14.0, []) }
+fn Pen.clip(mut p: Pen) { p.op(15.0, []) }
+fn Pen.move_by(mut p: Pen, x: f32, y: f32) { p.op(16.0, [x, y]) }
+fn Pen.scale(mut p: Pen, k: f32) { p.op(17.0, [k]) }
+fn Pen.turn(mut p: Pen, a: f32) { p.op(18.0, [a]) }
+fn Pen.words(mut p: Pen, text: str, x: f32, y: f32, size: f32, color: u32) {
+    p.op(19.0, [x, y, size, color.to_f32(), text.len().to_f32()])
+    for i in 0..text.len() { p.out.push(text.byte(i).to_f32()) }
+}
+fn Pen.key(mut p: Pen, lane: u64, x: f32, y: f32, size: f32) { p.op(20.0, [lane.to_f32(), x, y, size, BONE.to_f32()]) }
+fn Pen.stamp(mut p: Pen, sprite: u64, x: f32, y: f32, w: f32) { p.op(21.0, [sprite.to_f32(), x, y, w]) }
+fn Pen.layer(mut p: Pen, layer: u64, x: f32, y: f32) { p.op(22.0, [layer.to_f32(), x, y]) }
+
+fn Pen.disc(mut p: Pen, x: f32, y: f32, r: f32, color: u32) { p.blob(x, y, r, r, 0.0, color) }
+fn Pen.blob(mut p: Pen, x: f32, y: f32, rx: f32, ry: f32, turn: f32, color: u32) {
+    p.path()
+    p.oval(x, y, rx, ry, turn)
+    p.fill(color)
+}
+fn Pen.trace(mut p: Pen, points: [(f32, f32)]) {
+    p.path()
+    for i in 0..points.len() { if i == 0 { p.from(points[i].0, points[i].1) } else { p.to(points[i].0, points[i].1) } }
+}
+fn Pen.shape(mut p: Pen, points: [(f32, f32)], color: u32) {
+    p.trace(points)
+    p.close()
+    p.fill(color)
+}
+
+// ---------- layout ----------
+
+/// Where everything stands. Screen 0 is the menu, any other the stage.
+@derive(Copy)
+pub struct View { menu: bool, narrow: bool, w: f32, h: f32, left: f32, cx: f32, moon: f32, r: f32, size: f32, half: f32, near: f32, horizon: f32 }
+
+pub fn view(screen: u32, w: f32, h: f32) -> View {
+    let narrow = w <= 640.0
+    if screen == 0 {
+        let left = if narrow { 0.0 } else { std.f32.min(500.0, w * 0.54) }
+        let tall = if narrow { h * 0.32 } else { h }
+        let r = std.f32.min((w - left) * 0.42, tall * 0.34)
+        return View { menu: true, narrow: narrow, w: w, h: h, left: left, cx: left + (w - left) / 2.0, moon: tall * 0.46, r: r, size: r * 2.1, half: 0.0, near: 0.0, horizon: 0.0 }
+    }
+    let r = std.f32.min(h * 0.17, w * 0.3)
+    View { menu: false, narrow: narrow, w: w, h: h, left: 0.0, cx: w / 2.0, moon: h * 0.21, r: r, size: r * 1.55, half: std.f32.min(w * 0.47, h * 0.46), near: h * 0.85, horizon: h * 0.2 }
+}
+
+// The neck in perspective: z is 0 at the frets and 1 at the far end.
+priv fn View.k(_v: View, z: f32) -> f32 { 1.0 / (1.0 + 3.4 * z) }
+priv fn View.y(v: View, z: f32) -> f32 { v.horizon + (v.near - v.horizon) * v.k(z) }
+priv fn View.x(v: View, lane: f32, z: f32) -> f32 { v.cx + (lane / 2.5 - 1.0) * v.half * v.k(z) }
+
+pub fn lane_at(v: View, x: f32) -> u64 { std.f32.clamp((x - v.cx + v.half) / (v.half * 2.0) * 5.0, 0.0, 4.0).to_u64() }
+
+// ---------- backdrop ----------
+
+/// Drawn once per resize: sky, moon, amps, stage and dripping blood.
+pub fn backdrop(mut p: Pen, v: View) {
+    p.path()
+    p.from(0.0, 0.0)
+    p.to(v.w, 0.0)
+    p.to(v.w, v.h)
+    p.to(0.0, v.h)
+    p.fade(0.0, 0.0, 0.0, v.h, 0x8F1019, 0xDE3A22)
+    p.alpha(0.1)
+    for i in 0..18 {
+        let a = i.to_f32() * std.f32.PI / 9.0
+        let b = a + 0.17
+        p.shape([(v.cx, v.moon), (v.cx + a.cos() * 3000.0, v.moon + a.sin() * 3000.0), (v.cx + b.cos() * 3000.0, v.moon + b.sin() * 3000.0)], 0xFF783C)
+    }
+    p.alpha(1.0)
+    p.path()
+    p.oval(v.cx, v.moon, v.r, v.r, 0.0)
+    p.fade(v.cx - v.r, v.moon - v.r, v.cx + v.r, v.moon + v.r, 0xFBE7B8, 0xF0A45C)
+    p.alpha(0.22)
+    let craters: Vec<(f32, f32, f32)> = [(-0.5, -0.35, 0.16), (0.55, -0.5, 0.11), (0.62, 0.2, 0.2), (-0.68, 0.25, 0.1), (0.1, -0.75, 0.08)]
+    for c in craters { p.disc(v.cx + c.0 * v.r, v.moon + c.1 * v.r, c.2 * v.r, 0xBE5028) }
+    p.alpha(1.0)
+    let base = v.moon + v.r * 1.02
+    let a = v.r * 0.62
+    for side in 0..2 {
+        for column in 0..7 {
+            for row in 0..3 - column % 2 {
+                let out = v.r * 1.08 + column.to_f32() * a * 1.04
+                amp_stack(mut p, if side == 0 { v.cx - out - a } else { v.cx + out }, base - (row + 1).to_f32() * a * 0.8, a)
+            }
+        }
+    }
+    p.path()
+    p.from(0.0, base)
+    p.to(v.w, base)
+    p.to(v.w, v.h)
+    p.to(0.0, v.h)
+    p.fade(0.0, base, 0.0, v.h, 0x5C0D14, 0x2A070B)
+    p.rect(0.0, base, v.w, std.f32.max(2.0, v.h * 0.004), 0xFF7A45)
+    drips(mut p, v)
+}
+
+priv fn amp_stack(mut p: Pen, x: f32, y: f32, a: f32) {
+    p.rect(x, y, a, a * 0.77, INK)
+    p.rect(x + a * 0.06, y + a * 0.13, a * 0.88, a * 0.58, 0x3B0D12)
+    p.disc(x + a * 0.28, y + a * 0.42, a * 0.19, 0x220709)
+    p.disc(x + a * 0.72, y + a * 0.42, a * 0.19, 0x220709)
+    p.rect(x + a * 0.1, y + a * 0.05, a * 0.28, a * 0.035, 0xF2A65E)
+}
+
+priv fn drips(mut p: Pen, v: View) {
+    p.path()
+    p.from(0.0, 0.0)
+    let x: f32 = 0.0
+    let i: u64 = 0
+    while x < v.w {
+        let d = 14.0 + (i * 37 % 23).to_f32()
+        let l = (10.0 + (i * 53 % 61).to_f32()) * v.h / 700.0
+        p.to(x, 12.0)
+        p.curve(x + d * 0.3, 14.0, x + d * 0.2, l, x + d * 0.5, l + 8.0)
+        p.curve(x + d * 0.8, l, x + d * 0.7, 14.0, x + d, 12.0)
+        x += d + 8.0
+        i += 1
+    }
+    p.to(v.w, 0.0)
+    p.fill(INK)
+}
+
+/// One row of fans, some throwing horns.
+pub fn crowd(mut p: Pen, w: f32, h: f32, seed: u64) {
+    let u = h / 5.0
+    let x = -u
+    let i: u64 = 0
+    while x < w + u {
+        let n = (i * 7 + seed * 3) % 5
+        let y = h - u * (1.3 + n.to_f32() * 0.16)
+        p.disc(x, y, u * 0.5, INK)
+        p.blob(x, h + u * 0.2, u * 0.95, u * 1.3, 0.0, INK)
+        if n % 2 == 0 {
+            let hx = x + u * 0.7
+            let hy = y - u * (1.1 + n.to_f32() * 0.12)
+            p.trace([(x + u * 0.5, h), (hx, hy)])
+            p.line(INK, u * 0.32)
+            p.trace([(hx - u * 0.1, hy), (hx + u * 0.12, hy)])
+            p.line(INK, u * 0.46)
+            p.trace([(hx - u * 0.24, hy), (hx - u * 0.32, hy - u * 0.65)])
+            p.line(INK, u * 0.16)
+            p.trace([(hx + u * 0.26, hy), (hx + u * 0.34, hy - u * 0.65)])
+            p.line(INK, u * 0.16)
+        }
+        i += 1
+        x += u * 1.25
+    }
+}
+
+// ---------- characters ----------
+
+pub fn skull(mut p: Pen, x: f32, y: f32, r: f32, color: u32, look: f32) {
+    p.save()
+    p.move_by(x, y)
+    p.scale(r)
+    p.path()
+    p.from(-0.55, 0.45)
+    p.curve(-1.25, 0.3, -1.15, -1.0, 0.0, -1.0)
+    p.curve(1.15, -1.0, 1.25, 0.3, 0.55, 0.45)
+    p.to(0.48, 0.95)
+    p.bend(0.0, 1.1, -0.48, 0.95)
+    p.close()
+    p.line(INK, 0.26)
+    p.fill(color)
+    // Light falls from the upper left.
+    p.save()
+    p.clip()
+    p.alpha(0.26)
+    p.blob(0.95, 0.35, 0.62, 1.3, 0.35, INK)
+    p.alpha(0.5)
+    p.blob(-0.42, -0.62, 0.3, 0.14, -0.6, 0xFFFFFF)
+    p.restore()
+    p.blob(-0.4 + look * 0.08, -0.05, 0.27, 0.31, -0.25, INK)
+    p.blob(0.4 + look * 0.08, -0.05, 0.27, 0.31, 0.25, INK)
+    p.shape([(look * 0.08, 0.2), (0.13, 0.46), (-0.13, 0.46)], INK)
+    for i in 0..3 {
+        let k = i.to_f32() * 0.24 - 0.24
+        p.trace([(k, 0.62), (k, 0.96)])
+        p.line(INK, 0.08)
+    }
+    p.restore()
+}
+
+/// Skull notes are drawn once at 160 px, then stamped. Sprite 5 is bone.
+pub fn sprite(mut p: Pen, index: u64) { skull(mut p, 80.0, 80.0, 64.0, if index > 4 { BONE } else { lane_color(index) }, 0.0) }
+
+priv fn limb(mut p: Pen, points: [(f32, f32)], w: f32) {
+    p.trace(points)
+    p.line(INK, w + 0.3)
+    p.line(BONE, w)
+}
+
+/// How the guitarist is moving: `nod` headbangs, `strum` is the picking arm
+/// from -1 to 1, `fret` slides the other hand along the neck.
+@derive(Copy)
+pub struct Pose { nod: f32, strum: f32, fret: f32, rage: bool }
+
+/// The guitarist, `size` pixels tall with feet at (x, y).
+pub fn guitarist(mut p: Pen, x: f32, y: f32, size: f32, pose: Pose) {
+    let bend = pose.nod * 0.5
+    p.save()
+    p.move_by(x, y)
+    p.scale(size / 10.0)
+    for side in 0..2 {
+        let d = if side == 0 { -1.0 } else { 1.0 }
+        limb(mut p, [(d * 0.5, bend * 0.3 - 4.4), (d * 1.25, bend * 0.2 - 2.4), (d * 1.7, -0.5)], 0.34)
+        p.shape([(d * 1.3, -1.5), (d * 2.1, -1.4), (d * 2.15, -0.6), (d * 2.8, -0.25), (d * 2.8, 0.0), (d * 1.25, 0.0)], INK)
+    }
+    p.move_by(0.0, bend * 0.4)
+    p.turn(-0.06 - bend * 0.12)
+    // Vest, spine and ribs.
+    p.shape([(-1.5, -7.5), (1.5, -7.5), (1.05, -4.1), (-1.05, -4.1)], INK)
+    limb(mut p, [(0.0, -7.4), (0.0, -4.4)], 0.24)
+    limb(mut p, [(-0.7, -4.3), (0.0, -4.6), (0.7, -4.3)], 0.4)
+    for i in 0..4 {
+        let k = i.to_f32()
+        p.path()
+        p.from(k * 0.1 - 1.0, k * 0.5 - 6.8)
+        p.bend(0.0, k * 0.5 - 7.25, 1.0 - k * 0.1, k * 0.5 - 6.8)
+        p.line(BONE, 0.2)
+    }
+    limb(mut p, [(-1.4, -7.35), (1.4, -7.35)], 0.28)
+    // Head, hair and, in a rage, burning eyes.
+    let hx = -0.2 - bend * 0.9
+    let hy = bend * 1.2 - 8.7
+    limb(mut p, [(0.0, -7.4), (hx, hy + 0.5)], 0.24)
+    for i in 0..9 {
+        let q = i.to_f32() / 8.0 - 0.5
+        p.path()
+        p.from(hx + q * 1.3, hy - 0.7)
+        p.bend(hx + q * 3.6 - bend, hy - 0.3, hx + q * 3.4 - bend * 2.6, hy + 2.0 - bend * 0.5 + (i % 3).to_f32() * 0.3)
+        p.line(INK, 0.42)
+    }
+    skull(mut p, hx, hy, 0.98, BONE, bend * -2.0)
+    if pose.rage {
+        p.disc(hx - 0.4, hy - 0.05, 0.16, 0xFF3B2E)
+        p.disc(hx + 0.4, hy - 0.05, 0.16, 0xFF3B2E)
+    }
+    // A red flying V.
+    p.save()
+    p.move_by(-0.4, -4.9)
+    p.turn(-0.42)
+    let red: u32 = 0xD3222A
+    p.shape([(1.1, -0.42), (-2.9, -1.9), (-3.0, -1.1), (-1.0, 0.0), (-3.0, 1.1), (-2.9, 1.9), (1.1, 0.42)], red)
+    p.line(INK, 0.18)
+    p.shape([(1.0, 0.05), (-0.95, 0.1), (-2.9, 1.15), (-2.82, 1.75), (1.0, 0.34)], 0x8E1018)
+    p.rect(0.8, -0.27, 5.0, 0.54, INK)
+    for i in 0..6 { p.rect(1.5 + i.to_f32() * 0.7, -0.2, 0.07, 0.4, BONE) }
+    p.rect(-0.55, -0.32, 0.2, 0.64, BONE)
+    p.rect(0.15, -0.32, 0.2, 0.64, BONE)
+    p.shape([(5.6, -0.3), (6.9, -0.7), (6.6, 0.0), (6.9, 0.7), (5.6, 0.3)], red)
+    p.line(INK, 0.18)
+    p.restore()
+    // Arms in front.
+    let n = 1.6 + pose.fret * 2.4
+    let fx = n * 0.913 - 0.4
+    let fy = -4.75 - n * 0.408
+    let py = pose.strum * 0.55 - 4.75
+    limb(mut p, [(1.4, -7.3), (2.35 + pose.fret * 0.4, -5.3 - pose.fret * 0.2), (fx, fy)], 0.28)
+    limb(mut p, [(-1.4, -7.3), (-2.5, -5.6), (-0.75, py)], 0.28)
+    p.disc(fx, fy, 0.33, BONE)
+    p.line(INK, 0.14)
+    p.disc(-0.7, py, 0.33, BONE)
+    p.line(INK, 0.14)
+    p.restore()
+}
+
+// ---------- the neck ----------
+
+priv fn strip(mut p: Pen, v: View, l0: f32, l1: f32, z0: f32, z1: f32, color: u32) {
+    p.shape([(v.x(l0, z0), v.y(z0)), (v.x(l1, z0), v.y(z0)), (v.x(l1, z1), v.y(z1)), (v.x(l0, z1), v.y(z1))], color)
+}
+
+pub fn neck(mut p: Pen, v: View, r: bloody.round.Round, beats: [f32], rules: bloody.round.Rules) {
+    let far: f32 = 1.0
+    let front: f32 = -0.075
+    let look = 1.9 / rules.speed
+    let t = r.now
+    let u = v.half / 5.0
+    strip(mut p, v, -0.22, 5.22, far, front, INK)
+    strip(mut p, v, -0.13, 5.13, far, front, BONE)
+    p.trace([(v.x(0.0, far), v.y(far)), (v.x(5.0, far), v.y(far)), (v.x(5.0, front), v.y(front)), (v.x(0.0, front), v.y(front))])
+    if r.raging { p.fade(0.0, v.y(far), 0.0, v.h, 0xD8341F, 0x6D0D12) } else { p.fade(0.0, v.y(far), 0.0, v.h, 0x6B2A1E, 0x2B0F0D) }
+    // A fret on every beat, brighter on each bar.
+    for i in 0..beats.len() {
+        let z = (beats[i] - t) / look
+        if z < front { continue }
+        if z > far { break }
+        let bar = i % 4 == 0
+        p.rect(v.x(0.0, z), v.y(z), v.half * 2.0 * v.k(z), std.f32.max(1.0, (if bar { 5.0 } else { 2.5 }) * v.k(z)), if bar { 0xE0C39C } else { 0x8A5A48 })
+    }
+    for l in 0..5 {
+        let lane = l.to_f32()
+        if r.held[l] || r.flash[l] > 0.02 {
+            p.alpha(if r.held[l] { 0.34 } else { r.flash[l] * 0.4 })
+            strip(mut p, v, lane, lane + 1.0, 0.55, front, lane_color(l))
+            p.alpha(1.0)
+        }
+        strip(mut p, v, lane + 0.485, lane + 0.515, far, front, if r.raging { 0xFFD9A0 } else { 0xBFA28C })
+    }
+    for l in 0..5 {
+        let x = v.x(l.to_f32() + 0.5, 0.0)
+        let k = u * (if r.held[l] { 0.86 } else { 1.0 + r.flash[l] * 0.15 })
+        p.blob(x, v.near, k * 0.9, k * 0.5, 0.0, INK)
+        p.path()
+        p.oval(x, v.near, k * 0.76, k * 0.4, 0.0)
+        p.line(lane_color(l), u * 0.17)
+        if r.flash[l] > 0.02 {
+            p.alpha(r.flash[l])
+            p.blob(x, v.near, u * 0.7, u * 0.36, 0.0, lane_color(l))
+            p.alpha(1.0)
+        }
+    }
+    // Notes, far to near.
+    let i = r.first
+    while i < r.notes.len() && (r.notes[i].t - t) / look < far { i += 1 }
+    while i > r.first {
+        i -= 1
+        note(mut p, v, r, r.notes[i], (r.notes[i].t - t) / look, look)
+    }
+    if !r.auto && !rules.touch {
+        for l in 0..5 { p.key(l, v.x(l.to_f32() + 0.5, -0.045), std.f32.min(v.h - 12.0, v.near + u * 0.85), std.f32.max(15.0, u * 0.42)) }
+    }
+}
+
+priv fn note(mut p: Pen, v: View, r: bloody.round.Round, n: bloody.round.Live, z: f32, look: f32) {
+    let front: f32 = -0.075
+    let lane = n.lane.to_f32()
+    let cursed = n.phrase >= 0 && r.phrases[n.phrase.to_u64()].clean
+    let shown = std.f32.clamp((1.0 - z) * 8.0, 0.0, 1.0)
+    let missed = n.mark == .Missed
+    p.alpha(shown)
+    if n.dur > 0.0 && (n.mark != .Hit || n.hold) {
+        let a = if n.hold { 0.0 } else { std.f32.max(front, z) }
+        let b = std.f32.min(1.0, z + n.dur / look)
+        let color = if missed { 0x5B3A35 } else if n.hold { 0xFFFFFF } else if cursed { BONE } else { lane_color(n.lane) }
+        if b > a { strip(mut p, v, lane + 0.36, lane + 0.64, b, a, color) }
+    }
+    if n.mark != .Hit && z > front {
+        let k = v.half / 5.0 * 0.98 * v.k(z)
+        let x = v.x(lane + 0.5, z)
+        let y = v.y(z)
+        p.alpha(shown * 0.55)
+        p.blob(x, y + k * 0.2, k * 0.95, k * 0.4, 0.0, INK)
+        p.alpha(if missed { shown * 0.35 } else { shown })
+        if cursed {
+            p.path()
+            p.oval(x, y + k * 0.2, k * 1.02, k * 0.46, 0.0)
+            p.line(lane_color(n.lane), k * 0.16)
+        }
+        let w = k * 2.1
+        p.stamp(if cursed { 5 } else { n.lane }, x - w / 2.0, y - w * 0.68, w)
+    }
+    p.alpha(1.0)
+}
+
+// ---------- a whole frame ----------
+
+priv fn next_random(mut seed: u32) -> f32 {
+    seed = seed ^ (seed << 13)
+    seed = seed ^ (seed >> 17)
+    seed = seed ^ (seed << 5)
+    (seed % 100000).to_f32() / 100000.0
+}
+
+/// Turn the round's hits into flying drops, then move them all on.
+priv fn spill(mut g: bloody.round.Game, dt: f32) {
+    let v = g.view
+    if g.live {
+        for b in g.round.bursts {
+            let (lane, count, bone) = b
+            let drops = if g.rules.calm { std.num.min(count, 3) } else { count }
+            let u = v.half / 5.0
+            for _ in 0..drops {
+                if g.sparks.len() >= 220 { break }
+                let a = -std.f32.PI * (0.1 + next_random(mut g.seed) * 0.8)
+                let speed = u * (3.0 + next_random(mut g.seed) * 8.0)
+                g.sparks.push(bloody.round.Spark { x: v.x(lane.to_f32() + 0.5, 0.0), y: v.near, vx: a.cos() * speed, vy: a.sin() * speed * 1.3, r: u * (0.05 + next_random(mut g.seed) * 0.13), life: 1.0, color: if bone { BONE } else { lane_color(lane) } })
+            }
+        }
+        g.round.bursts.clear()
+        for l in 0..5 { g.round.flash[l] = g.round.flash[l] * std.f32.exp(dt * -11.0) }
+    }
+    for s in mut g.sparks {
+        s.life -= dt * 1.7
+        s.vy += dt * v.h * 1.7
+        s.x += s.vx * dt
+        s.y += s.vy * dt
+    }
+    g.sparks.retain { s => s.life > 0.0 }
+}
+
+/// Record one picture of the game. `clock` drives idle motion, `dt` is the time since the last frame.
+pub fn frame(mut p: Pen, mut g: bloody.round.Game, screen: u32, clock: f32, dt: f32, resuming: bool) {
+    let v = g.view
+    spill(mut g, dt)
+    let still = g.rules.calm || screen == 2
+    let phase = (clock * 2.0).fract()
+    let pose = Pose { nod: 0.2, strum: if still { 0.0 } else { (clock * 16.0).sin() }, fret: if still { 0.5 } else { 0.5 + (clock * 1.1).sin() * 0.4 }, rage: false }
+    let dead = false
+    if g.live {
+        let beats = g.chart.beats.len()
+        if beats > 1 {
+            if g.beat + 1 >= beats || g.chart.beats[g.beat] > g.round.now { g.beat = 0 }
+            while g.beat + 2 < beats && g.chart.beats[g.beat + 1] <= g.round.now { g.beat += 1 }
+            let from = g.chart.beats[g.beat]
+            phase = std.f32.clamp((g.round.now - from) / (g.chart.beats[g.beat + 1] - from), 0.0, 1.0)
+        }
+        pose.strum = std.f32.clamp(1.0 - (g.round.now - g.round.strummed) * 7.0, 0.0, 1.0) * 2.0 - 1.0
+        pose.fret = g.round.fret
+        pose.rage = g.round.raging
+        dead = g.round.dead
+    }
+    if !still { pose.nod = (1.0 - phase) * (1.0 - phase) }
+    let jump = pose.nod * v.h * 0.018
+    if dead { pose.nod = 1.6 }
+    p.layer(0, 0.0, 0.0)
+    guitarist(mut p, v.cx, v.moon + v.r * 1.06, v.size, pose)
+    if !(v.menu && v.narrow) {
+        let top = v.h * (if v.menu { 0.8 } else { 0.76 }) + 14.0
+        p.layer(1, v.left, top - (v.h * 0.018 - jump))
+        p.layer(2, v.left - 30.0, top - jump)
+    }
+    if v.menu { return }
+    if g.live {
+        neck(mut p, v, g.round, g.chart.beats, g.rules)
+        for s in g.sparks {
+            p.alpha(s.life * 2.0)
+            p.disc(s.x, s.y, s.r, s.color)
+        }
+        p.alpha(1.0)
+        let big = std.f32.min(v.half * 0.2, 54.0)
+        let age = g.round.now - g.round.word_at
+        if screen == 1 && age >= 0.0 && age < 0.6 && g.round.now > 0.0 {
+            p.alpha((0.6 - age) * 4.0)
+            p.words(g.round.word, v.cx, v.h * 0.96, big * 0.8, g.round.word_color)
+            p.alpha(1.0)
+        }
+        if resuming { p.words("Ready", v.cx, v.h * 0.55, big * 1.7, BONE) }
+        else if g.round.now < 0.0 && screen == 1 { p.words("${(-g.round.now).ceil().to_u64()}", v.cx, v.h * 0.55, big * 2.0, BONE) }
+    }
+}

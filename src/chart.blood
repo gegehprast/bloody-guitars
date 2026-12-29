@@ -1,0 +1,501 @@
+namespace bloody.chart
+
+// Turns audio samples into playable notes: onsets, tempo, pitch, then frets.
+
+const BANDS: u64 = 48
+const SHAPE: u64 = 80
+
+@derive(Copy)
+pub struct Note { t: f32, lane: u64, dur: f32, phrase: i64 }
+
+pub struct Chart {
+    length: f32
+    bpm: f32
+    shape: Vec<f32>
+    beats: Vec<f32>
+    levels: Vec<Vec<Note>>
+}
+
+/// `nps` is the target notes per second in a loud passage, `gap` the shortest
+/// time between notes, `floor` the weakest onset that still counts.
+@derive(Copy)
+pub struct Level { lanes: u64, nps: f32, gap: f32, floor: f32, chords: f32, triples: f32 }
+
+/// Tune difficulty here: Easy, Medium, Hard, Expert.
+pub fn levels() -> Vec<Level> {
+    [
+        Level { lanes: 3, nps: 1.5, gap: 0.40, floor: 0.22, chords: 0.0, triples: 0.0 },
+        Level { lanes: 4, nps: 2.7, gap: 0.24, floor: 0.15, chords: 0.08, triples: 0.0 },
+        Level { lanes: 5, nps: 4.4, gap: 0.14, floor: 0.09, chords: 0.15, triples: 0.0 },
+        Level { lanes: 5, nps: 7.0, gap: 0.09, floor: 0.05, chords: 0.22, triples: 0.04 },
+    ]
+}
+
+priv struct Spectrum { s: Vec<f32>, loud: Vec<f32>, frames: u64, fps: f32, top: f32 }
+
+@derive(Copy)
+priv struct Onset { t: f32, f: u64, strength: f32, weight: f32, pitch: u64, ring: f32 }
+
+priv fn sample(x: [f32], i: i64) -> f32 {
+    if i < 0 || i >= x.len().to_i64() { 0.0 } else { x[i.to_u64()] }
+}
+
+priv fn hz(pitch: u64) -> f32 { 440.0 * std.f32.exp2((pitch.to_f32() - 69.0) / 12.0) }
+
+priv fn band_of(sp: Spectrum, f: f32) -> u64 {
+    let b = BANDS.to_f32() * std.f32.ln(f / 40.0) / std.f32.ln(sp.top / 40.0)
+    std.num.min(b.to_u64(), BANDS - 1)
+}
+
+/// Largest value within `r` frames either side.
+priv fn sliding_max(x: [f32], r: u64) -> Vec<f32> {
+    let n = x.len()
+    let out: Vec<f32> = []
+    let queue: Vec<u64> = Vec.filled(n + 1, 0)
+    let head: u64 = 0
+    let tail: u64 = 0
+    let next: u64 = 0
+    for i in 0..n {
+        while next < n && next <= i + r {
+            while tail > head && x[queue[tail - 1]] <= x[next] { tail -= 1 }
+            queue[tail] = next
+            tail += 1
+            next += 1
+        }
+        while queue[head] + r < i { head += 1 }
+        out.push(x[queue[head]])
+    }
+    out
+}
+
+/// Average within `r` frames either side.
+priv fn sliding_mean(x: [f32], r: u64) -> Vec<f32> {
+    let n = x.len()
+    let sums: Vec<f64> = [0.0]
+    let total: f64 = 0.0
+    for v in x {
+        total += v.to_f64()
+        sums.push(total)
+    }
+    let out: Vec<f32> = []
+    for i in 0..n {
+        let a = if i > r { i - r } else { 0 }
+        let b = std.num.min(n, i + r + 1)
+        out.push(((sums[b] - sums[a]) / (b - a).to_f64()).to_f32())
+    }
+    out
+}
+
+/// Loudness in log-spaced bands, 100 frames a second.
+priv fn spectrum(x: [f32], rate: f32) -> Spectrum {
+    let n: u64 = 2048
+    let hop = (rate / 100.0).round().to_u64()
+    let frames = std.num.max(x.len() / hop, 1)
+    let plan = bloody.fft.plan(n)
+    let win = bloody.fft.hann(n)
+    let top = std.f32.min(12000.0, rate * 0.45)
+    let lo: Vec<u64> = []
+    let hi: Vec<u64> = []
+    for b in 0..BANDS {
+        let edge = 40.0 * std.f32.pow(top / 40.0, b.to_f32() / BANDS.to_f32()) * n.to_f32() / rate
+        let after = 40.0 * std.f32.pow(top / 40.0, (b + 1).to_f32() / BANDS.to_f32()) * n.to_f32() / rate
+        let a = std.num.max(edge.round().to_u64(), 1)
+        lo.push(a)
+        hi.push(std.num.max(after.round().to_u64(), a + 1))
+    }
+    let energy: f64 = 0.0
+    for v in x { energy += (v * v).to_f64() }
+    let rms = (energy / std.num.max(x.len(), 1).to_f64()).sqrt().to_f32()
+    let gain = 0.1 / std.f32.max(rms, 0.00001)
+    let s: Vec<f32> = Vec.filled(frames * BANDS, 0.0)
+    let loud: Vec<f32> = Vec.filled(frames, 0.0)
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    let f: u64 = 0
+    // Two real frames share one complex transform.
+    while f < frames {
+        let a = (f * hop).to_i64() - (n / 2).to_i64()
+        let b = a + hop.to_i64()
+        for i in 0..n {
+            re[i] = sample(x, a + i.to_i64()) * win[i] * gain
+            im[i] = sample(x, b + i.to_i64()) * win[i] * gain
+        }
+        bloody.fft.run(plan, mut re, mut im)
+        for band in 0..BANDS {
+            let p: f32 = 0.0
+            let q: f32 = 0.0
+            for k in lo[band]..hi[band] {
+                let r1 = re[k]
+                let i1 = im[k]
+                let r2 = re[n - k]
+                let i2 = im[n - k]
+                p += ((r1 + r2) * (r1 + r2) + (i1 - i2) * (i1 - i2)).sqrt() * 0.5
+                q += ((i1 + i2) * (i1 + i2) + (r2 - r1) * (r2 - r1)).sqrt() * 0.5
+            }
+            let width = (hi[band] - lo[band]).to_f32()
+            s[f * BANDS + band] = p / width
+            loud[f] = loud[f] + p
+            if f + 1 < frames {
+                s[(f + 1) * BANDS + band] = q / width
+                loud[f + 1] = loud[f + 1] + q
+            }
+        }
+        f += 2
+    }
+    Spectrum { s: s, loud: loud, frames: frames, fps: rate / hop.to_f32(), top: top }
+}
+
+/// How much new energy appears in each frame, from 0 to 1.
+priv fn onset_envelope(sp: Spectrum) -> Vec<f32> {
+    let logs: Vec<f32> = []
+    for v in sp.s { logs.push(std.f32.ln(1.0 + 4.0 * v)) }
+    let env: Vec<f32> = Vec.filled(sp.frames, 0.0)
+    for f in 2..std.num.max(sp.frames, 2) {
+        let sum: f32 = 0.0
+        for b in 0..BANDS {
+            let p = (f - 2) * BANDS + b
+            // The loudest neighbour stands in for "before", which ignores vibrato and slides.
+            let before = logs[p]
+            if b > 0 { before = std.f32.max(before, logs[p - 1]) }
+            if b + 1 < BANDS { before = std.f32.max(before, logs[p + 1]) }
+            let rise = logs[f * BANDS + b] - before
+            if rise > 0.0 { sum += rise * (if b < 12 { 1.3 } else if b < 36 { 1.0 } else { 0.7 }) }
+        }
+        env[f] = sum
+    }
+    let mean = sliding_mean(env, 40)
+    let peak: f32 = 0.0
+    for i in 0..env.len() {
+        env[i] = std.f32.max(0.0, env[i] - mean[i])
+        peak = std.f32.max(peak, env[i])
+    }
+    if peak < 0.001 { return Vec.filled(sp.frames, 0.0) }
+    let local = sliding_max(env, 400)
+    for i in 0..env.len() { env[i] = env[i] / (0.7 * local[i] + 0.3 * peak) }
+    env
+}
+
+/// Frames between beats: autocorrelation, leaning towards 125 bpm.
+priv fn tempo(env: [f32], fps: f32) -> u64 {
+    let n = env.len()
+    let longest = fps.ceil().to_u64()
+    let ac: Vec<f32> = [0.0]
+    for lag in 1..longest * 2 + 3 {
+        let sum: f32 = 0.0
+        if lag < n { for i in lag..n { sum += env[i] * env[i - lag] } }
+        ac.push(if lag < n { sum / (n - lag).to_f32() } else { 0.0 })
+    }
+    let best = (fps / 2.0).to_u64()
+    let top: f32 = 0.0
+    for lag in (fps * 0.3).to_u64()..longest + 1 {
+        let octaves = std.f32.log2(60.0 * fps / lag.to_f32() / 125.0) / 0.8
+        let twice = std.f32.max(ac[2 * lag], std.f32.max(ac[2 * lag - 1], ac[2 * lag + 1]))
+        let score = (ac[lag] + 0.5 * twice) * std.f32.exp(-0.5 * octaves * octaves)
+        if score > top {
+            top = score
+            best = lag
+        }
+    }
+    best
+}
+
+/// Beat times by dynamic programming over the onset envelope.
+priv fn track_beats(env: [f32], fps: f32) -> (Vec<f32>, f32) {
+    let n = env.len()
+    let lag = tempo(env, fps)
+    let near = (lag.to_f32() * 0.6).round().to_u64()
+    let far = (lag.to_f32() * 1.6).round().to_u64()
+    let cost: Vec<f32> = [0.0]
+    for d in 1..far + 1 {
+        let l = std.f32.ln(d.to_f32() / lag.to_f32())
+        cost.push(6.0 * l * l)
+    }
+    let score: Vec<f32> = Vec.filled(n, 0.0)
+    let from: Vec<i64> = Vec.filled(n, -1)
+    for i in 0..n {
+        let top: f32 = 0.0
+        for d in near..far + 1 {
+            if d <= i && score[i - d] - cost[d] > top {
+                top = score[i - d] - cost[d]
+                from[i] = (i - d).to_i64()
+            }
+        }
+        score[i] = env[i] + top
+    }
+    let tail = (lag.to_f32() * 1.5).to_u64()
+    let last = n - 1
+    for i in (if n > tail { n - tail } else { 0 })..n { if score[i] > score[last] { last = i } }
+    let back: Vec<f32> = []
+    let at = last.to_i64()
+    while at >= 0 {
+        back.push(at.to_f32() / fps)
+        at = from[at.to_u64()]
+    }
+    let step = if back.len() > 1 { (back[0] - back[back.len() - 1]) / (back.len() - 1).to_f32() } else { lag.to_f32() / fps }
+    // Carry the grid over quiet edges.
+    while back[back.len() - 1] - step > 0.0 {
+        let earlier = back[back.len() - 1] - step
+        back.push(earlier)
+    }
+    back.reverse()
+    while back[back.len() - 1] + step < n.to_f32() / fps {
+        let later = back[back.len() - 1] + step
+        back.push(later)
+    }
+    (back, step)
+}
+
+priv fn on_grid(phase: f32, parts: f32, step: f32) -> bool {
+    let p = phase * parts
+    (p - p.round()).abs() / parts * step < 0.035
+}
+
+/// Peaks of the envelope, weighted by where they fall in the beat.
+priv fn find_onsets(env: [f32], fps: f32, beats: [f32], step: f32) -> Vec<Onset> {
+    let list: Vec<Onset> = []
+    let b: u64 = 0
+    if env.len() < 5 { return list }
+    for f in 2..env.len() - 2 {
+        let v = env[f]
+        if v < 0.05 || v < env[f - 1] || v <= env[f + 1] || v < env[f - 2] || v < env[f + 2] { continue }
+        let curve = env[f - 1] - 2.0 * v + env[f + 1]
+        let shift = if curve < 0.0 { 0.5 * (env[f - 1] - env[f + 1]) / curve } else { 0.0 }
+        let t = (f.to_f32() + shift) / fps
+        while b + 2 < beats.len() && beats[b + 1] <= t { b += 1 }
+        let phase = if beats.len() > 1 { (t - beats[b]) / (beats[b + 1] - beats[b]) } else { 0.0 }
+        let accent = if on_grid(phase, 1.0, step) { 1.5 } else if on_grid(phase, 2.0, step) { 1.25 } else if on_grid(phase, 4.0, step) { 1.08 } else { 0.8 }
+        list.push(Onset { t: t, f: f, strength: v, weight: v * accent, pitch: 52, ring: 0.0 })
+    }
+    list
+}
+
+/// Pitch of each onset, from the spectrum just after it minus just before it.
+priv fn find_pitches(mut list: Vec<Onset>, x: [f32], rate: f32) {
+    let n: u64 = 4096
+    let plan = bloody.fft.plan(n)
+    let win = bloody.fft.hann(n)
+    let re: Vec<f32> = Vec.filled(n, 0.0)
+    let im: Vec<f32> = Vec.filled(n, 0.0)
+    let mag: Vec<f32> = Vec.filled(n / 2, 0.0)
+    for i in 0..list.len() {
+        let after = ((list[i].t + 0.01) * rate).round().to_i64()
+        let before = ((list[i].t - 0.02) * rate).round().to_i64() - n.to_i64()
+        for k in 0..n {
+            re[k] = sample(x, after + k.to_i64()) * win[k]
+            im[k] = sample(x, before + k.to_i64()) * win[k]
+        }
+        bloody.fft.run(plan, mut re, mut im)
+        for k in 1..n / 2 {
+            let a = std.f32.hypot(re[k] + re[n - k], im[k] - im[n - k])
+            let b = std.f32.hypot(im[k] + im[n - k], re[n - k] - re[k])
+            mag[k] = std.f32.max(0.0, a - 0.6 * b).sqrt()
+        }
+        let best: f32 = 0.0
+        for pitch in 40..89 {
+            let sum: f32 = 0.0
+            let share: f32 = 1.0
+            for harmonic in 1..5 {
+                let at = hz(pitch) * harmonic.to_f32() * n.to_f32() / rate
+                let k = at.to_u64()
+                if k + 1 < n / 2 { sum += share * std.f32.lerp(mag[k], mag[k + 1], at - k.to_f32()) }
+                share = share * 0.75
+            }
+            if sum > best {
+                best = sum
+                list[i].pitch = pitch
+            }
+        }
+    }
+}
+
+/// How long each onset keeps ringing, in case it becomes a hold.
+priv fn find_rings(mut list: Vec<Onset>, sp: Spectrum) {
+    let n = sp.frames
+    for i in 0..list.len() {
+        let b = band_of(sp, hz(list[i].pitch))
+        let f = list[i].f
+        let peak: f32 = 0.0
+        for k in f..std.num.min(n, f + 8) { peak = std.f32.max(peak, sp.s[k * BANDS + b]) }
+        let stop = std.num.min(n, f + (sp.fps * 5.0).to_u64())
+        for j in i + 1..list.len() {
+            if list[j].strength > 0.3 {
+                stop = std.num.min(stop, list[j].f)
+                break
+            }
+        }
+        let k = f + 8
+        while k < stop && sp.s[k * BANDS + b] > 0.35 * peak { k += 1 }
+        list[i].ring = k.to_f32() / sp.fps - list[i].t
+    }
+}
+
+/// Strongest onsets first, within a budget for each four seconds.
+priv fn choose(onsets: [Onset], level: Level, smooth: [f32], top: f32, fps: f32, length: f32) -> Vec<Onset> {
+    let slot: f32 = 0.02
+    let slots = (length / slot).to_u64() + 2
+    let busy: Vec<bool> = Vec.filled(slots, false)
+    let used: Vec<f32> = Vec.filled((length / 4.0).to_u64() + 1, 0.0)
+    let order: Vec<Onset> = []
+    for o in onsets { order.push(o) }
+    order.sort_by { (a: Onset, b: Onset) -> Ordering => b.weight.cmp(a.weight) }
+    let taken: Vec<Onset> = []
+    for o in order {
+        if o.weight < level.floor { break }
+        if o.t < 0.05 || o.t > length - 0.1 { continue }
+        let w = (o.t / 4.0).to_u64()
+        let loud = smooth[std.num.min(smooth.len() - 1, (o.t * fps).to_u64())] / top
+        if used[w] >= level.nps * 4.0 * std.f32.clamp(0.35 + 0.8 * loud, 0.35, 1.1) { continue }
+        let clash = false
+        let first = std.f32.max(0.0, (o.t - level.gap) / slot).round().to_u64()
+        for k in first..std.num.min(slots, ((o.t + level.gap) / slot).round().to_u64() + 1) { if busy[k] { clash = true } }
+        if clash { continue }
+        busy[std.num.min(slots - 1, (o.t / slot).round().to_u64())] = true
+        used[w] = used[w] + 1.0
+        taken.push(o)
+    }
+    taken.sort_by { (a: Onset, b: Onset) -> Ordering => a.t.cmp(b.t) }
+    taken
+}
+
+/// The strength that only the top `share` of notes reach.
+priv fn cut(taken: [Onset], share: f32) -> f32 {
+    if share <= 0.0 || taken.len() == 0 { return 9.0 }
+    let ranked: Vec<f32> = []
+    for o in taken { ranked.push(o.strength) }
+    ranked.sort()
+    ranked[ranked.len() - 1 - (ranked.len().to_f32() * share).to_u64()]
+}
+
+/// Lay the chosen onsets on the frets. A lane follows pitch, ranked against the
+/// notes around it, so a rising melody climbs the neck in any key.
+priv fn lay_out(taken: [Onset], level: Level, step: f32, length: f32) -> Vec<Note> {
+    let two = cut(taken, level.chords)
+    let three = cut(taken, level.triples)
+    let last = level.lanes - 1
+    let notes: Vec<Note> = []
+    let lane: u64 = 0
+    let run: u64 = 0
+    let a: u64 = 0
+    let b: u64 = 0
+    for i in 0..taken.len() {
+        let o = taken[i]
+        while taken[a].t < o.t - 6.0 { a += 1 }
+        while b < taken.len() && taken[b].t < o.t + 6.0 { b += 1 }
+        let rank: f32 = 0.0
+        for k in a..b { if taken[k].pitch < o.pitch { rank += 1.0 } else if taken[k].pitch == o.pitch { rank += 0.5 } }
+        let want = std.num.min(last, (rank / (b - a).to_f32() * level.lanes.to_f32()).to_u64())
+        let gap: f32 = 9.0
+        if i > 0 {
+            let before = taken[i - 1]
+            gap = o.t - before.t
+            if gap < 1.2 {
+                if o.pitch == before.pitch { want = lane }
+                else if o.pitch > before.pitch && want <= lane { want = std.num.min(last, lane + 1) }
+                else if o.pitch < before.pitch && want >= lane { want = if lane > 0 { lane - 1 } else { 0 } }
+            }
+        }
+        run = if want == lane { run + 1 } else { 0 }
+        // Break up long repeats on one fret.
+        if run >= (if gap < 0.2 { 3 } else { 7 }) {
+            want = if want == last || (want > 0 && i % 2 == 1) { want - 1 } else { want + 1 }
+            run = 0
+        }
+        lane = want
+        let after = (if i + 1 < taken.len() { taken[i + 1].t } else { length }) - o.t
+        let dur = std.f32.min(o.ring, after - 0.13)
+        if dur < std.f32.max(0.35, step * 0.75) { dur = 0.0 }
+        notes.push(Note { t: o.t, lane: lane, dur: dur, phrase: -1 })
+        if o.strength >= two && gap > 0.17 && after > 0.17 {
+            let reach = 2 - o.pitch % 2
+            let mate = if lane + reach <= last { lane + reach } else { lane - reach }
+            notes.push(Note { t: o.t, lane: mate, dur: dur, phrase: -1 })
+            if o.strength >= three && gap > 0.3 && after > 0.3 {
+                for l in 0..level.lanes {
+                    if l != lane && l != mate && l + 2 >= lane && l <= lane + 2 {
+                        notes.push(Note { t: o.t, lane: l, dur: dur, phrase: -1 })
+                        break
+                    }
+                }
+            }
+        }
+    }
+    notes
+}
+
+/// About every 22 seconds, two bars turn bone white: hit them all to earn rage.
+priv fn mark_phrases(mut notes: Vec<Note>, step: f32, length: f32) {
+    let phrase: i64 = 0
+    let from: f32 = 10.0
+    while from < length - 8.0 {
+        let count: u64 = 0
+        for n in notes { if n.t >= from && n.t < from + step * 8.0 { count += 1 } }
+        if count >= 4 {
+            for n in mut notes { if n.t >= from && n.t < from + step * 8.0 { n.phrase = phrase } }
+            phrase += 1
+        }
+        from += 22.0
+    }
+}
+
+pub fn generate(x: [f32], rate: f32) -> Chart {
+    let length = x.len().to_f32() / rate
+    let sp = spectrum(x, rate)
+    let env = onset_envelope(sp)
+    let (beats, step) = track_beats(env, sp.fps)
+    let onsets = find_onsets(env, sp.fps, beats, step)
+    find_pitches(mut onsets, x, rate)
+    find_rings(mut onsets, sp)
+    let smooth = sliding_mean(sp.loud, 200)
+    let top: f32 = 0.000001
+    for v in smooth { top = std.f32.max(top, v) }
+    let made: Vec<Vec<Note>> = []
+    for level in levels() {
+        let taken = choose(onsets, level, smooth, top, sp.fps, length)
+        let notes = lay_out(taken, level, step, length)
+        mark_phrases(mut notes, step, length)
+        made.push(notes)
+    }
+    let shape: Vec<f32> = []
+    for i in 0..SHAPE { shape.push(smooth[i * smooth.len() / SHAPE] / top) }
+    Chart { length: length, bpm: (60.0 / step).round(), shape: shape, beats: beats, levels: made }
+}
+
+/// Flat form for the trip out of the worker:
+/// length, bpm, beat count, four note counts, shape, beats, notes.
+pub fn pack(c: Chart) -> Vec<f32> {
+    let out: Vec<f32> = [c.length, c.bpm, c.beats.len().to_f32()]
+    for l in c.levels { out.push(l.len().to_f32()) }
+    for v in c.shape { out.push(v) }
+    for v in c.beats { out.push(v) }
+    for l in c.levels {
+        for n in l {
+            out.push(n.t)
+            out.push(n.lane.to_f32())
+            out.push(n.dur)
+            out.push(n.phrase.to_f32())
+        }
+    }
+    out
+}
+
+pub fn unpack(d: [f32]) -> Chart {
+    let at = 7 + SHAPE
+    let shape: Vec<f32> = []
+    for v in d[7..at] { shape.push(v) }
+    let count = d[2].to_u64()
+    let beats: Vec<f32> = []
+    for v in d[at..at + count] { beats.push(v) }
+    at += count
+    let made: Vec<Vec<Note>> = []
+    for l in 0..4 {
+        let notes: Vec<Note> = []
+        for _ in 0..d[3 + l].to_u64() {
+            notes.push(Note { t: d[at], lane: d[at + 1].to_u64(), dur: d[at + 2], phrase: d[at + 3].to_i64() })
+            at += 4
+        }
+        made.push(notes)
+    }
+    Chart { length: d[0], bpm: d[1], shape: shape, beats: beats, levels: made }
+}
+
+pub fn empty() -> Chart { Chart { length: 1.0, bpm: 120.0, shape: [], beats: [], levels: [] } }
