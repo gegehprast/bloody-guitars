@@ -335,6 +335,13 @@ pub fn guitarist(mut p: Pen, x: f32, y: f32, size: f32, pose: Pose) {
     let gx = pose.raise * 0.5 - 0.4
     let gy = -4.9 - pose.raise * 0.5
     let tilt = -0.42 - pose.raise * 0.36
+    // The fretting arm goes behind the neck and comes up around it from below.
+    let n = 3.1 + pose.fret * 1.4
+    let fx = gx + n * tilt.cos() - 0.3 * tilt.sin()
+    let fy = gy + n * tilt.sin() + 0.3 * tilt.cos()
+    limb(mut p, [(1.4, -7.3), (1.95 + pose.fret * 0.8 + pose.raise * 0.5, -4.75 - pose.fret * 0.15 - pose.raise * 0.9), (fx, fy)], 0.28)
+    p.disc(fx, fy, 0.3, BONE)
+    p.line(INK, 0.14)
     p.save()
     p.move_by(gx, gy)
     p.turn(tilt)
@@ -348,17 +355,22 @@ pub fn guitarist(mut p: Pen, x: f32, y: f32, size: f32, pose: Pose) {
     p.rect(0.15, -0.32, 0.2, 0.64, BONE)
     p.shape([(5.6, -0.3), (6.9, -0.7), (6.6, 0.0), (6.9, 0.7), (5.6, 0.3)], red)
     p.line(INK, 0.18)
+    // Its fingers close over the strings.
+    for i in 0..4 {
+        let at = n - 0.36 + i.to_f32() * 0.24
+        p.trace([(at, 0.3), (at + 0.04, -0.2)])
+        p.line(INK, 0.3)
+    }
+    for i in 0..4 {
+        let at = n - 0.36 + i.to_f32() * 0.24
+        p.trace([(at, 0.3), (at + 0.04, -0.2)])
+        p.line(BONE, 0.16)
+    }
     p.restore()
-    // Arms in front.
-    let n = 1.6 + pose.fret * 2.4
-    let fx = gx + n * tilt.cos()
-    let fy = gy + 0.15 + n * tilt.sin()
+    // The picking arm in front.
     let px = gx - 0.3
     let py = gy + 0.15 + pose.strum * 0.55
-    limb(mut p, [(1.4, -7.3), (2.35 + pose.fret * 0.4 + pose.raise * 0.5, -5.3 - pose.fret * 0.2 - pose.raise * 0.6), (fx, fy)], 0.28)
     limb(mut p, [(-1.4, -7.3), (-2.5, -5.6 - pose.raise * 0.4), (px - 0.05, py)], 0.28)
-    p.disc(fx, fy, 0.33, BONE)
-    p.line(INK, 0.14)
     p.disc(px, py, 0.33, BONE)
     p.line(INK, 0.14)
     p.restore()
