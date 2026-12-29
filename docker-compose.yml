@@ -1,0 +1,18 @@
+# For Dokploy: see docs/deploy.md. Its Traefik handles HTTPS and reaches the
+# server on port 8080, so no port is published here.
+services:
+  game:
+    build: .
+    restart: unless-stopped
+    expose:
+      - "8080"
+    environment:
+      UPLOAD_PASSWORD: ${UPLOAD_PASSWORD:?Set UPLOAD_PASSWORD to a long random password}
+      MAX_SONG_MB: ${MAX_SONG_MB:-40}
+      MAX_STORE_MB: ${MAX_STORE_MB:-2000}
+    volumes:
+      - songs:/data
+
+# Shared songs and leaderboards.
+volumes:
+  songs:

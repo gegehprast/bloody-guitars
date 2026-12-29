@@ -42,16 +42,9 @@ Needs Blood 0.0.26, Clang and `wasm-ld`.
 | `MAX_SONG_MB` | 40 | Largest song, up to 200 |
 | `MAX_STORE_MB` | 2000 | Room for all shared songs together |
 
-### Deploy on Dokploy
+### Deploy
 
-1. Create an application from this repository, with build type **Dockerfile**.
-2. Under **Advanced**, add a volume mounted at `/data`. Without it, each deploy loses the shared songs.
-3. Set `UPLOAD_PASSWORD` under **Environment** to a long random one, such as from `openssl rand -hex 24`. The server doesn't limit guesses. Without a password, anyone who finds the site can store files on it.
-4. Add a domain with container port 8080 and HTTPS on. Copying room invites by button needs HTTPS.
-5. Don't publish the port under **Advanced > Ports**. The server speaks plain HTTP and leaves encryption to Dokploy's Traefik, because Blood's own TLS is unaudited. A published port would go around it.
-6. Traefik cuts off uploads that take over 60 seconds. If players with slow connections can't share songs, raise `transport.respondingTimeouts.readTimeout` on the `websecure` entry point.
-
-Prefer an x86-64 server: Blood's constant-time checks don't fully cover arm64.
+`docker-compose.yml` runs it on Dokploy: see [Deploying on Dokploy](docs/deploy.md).
 
 ### Look after it
 
