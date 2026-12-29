@@ -27,10 +27,10 @@ test "the new screens fit or scroll on every page size, and no controls overlap"
     g.menu.board.all = true
     g.menu.found.news = bloody.find.News { songs: [bloody.find.Hit { name: "S$i", artist: "" } for i in 0..50] }
     for size in [(1280.0f32, 760.0f32), (390.0, 800.0), (360.0, 560.0), (740.0, 340.0), (2560.0, 1080.0)] {
-        for screen in [8u32, 9, 10, 11] {
+        for screen in [8u32, 9, 10, 11, 12, 13] {
             g.menu.turn_page()
             draw(mut g, screen, size.0, size.1)
-            assert g.menu.controls.len() > 3
+            assert g.menu.controls.len() > 2
             for c in g.menu.controls { assert c.x >= 0.0 && c.x + c.w <= size.0 && c.y >= 0.0 && c.y + c.h <= size.1 }
             for i in 0..g.menu.controls.len() { for k in 0..i {
                 let a = g.menu.controls[i]

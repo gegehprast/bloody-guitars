@@ -61,3 +61,30 @@ test "only sound charts are taken from strangers" {
     d[6] = 2.0
     assert !bloody.chart.sound(d) && !bloody.chart.sound([1.0, 2.0])
 }
+
+test "sharing first says who is responsible, and what happens to copyrighted songs" {
+    let g = bloody.round.Game.new()
+    g.menu.setlist("{\"songs\":[{\"name\":\"Mine\",\"artist\":\"\",\"best\":[-1,-1,-1,-1]}],\"at\":0}")
+    g.view = bloody.draw.view(12, 1280.0, 760.0)
+    g.screen = 12
+    let pen = bloody.draw.Pen { out: [] }
+    bloody.draw.frame(mut pen, mut g, 12, 1.0, 0.016, false)
+    let text = ""
+    for c in g.menu.controls { if c.id == 71 { text = c.label.clone() } }
+    assert text.contains("\"Mine\"") && text.contains("You are responsible") && text.contains("taken down without notice")
+    assert bloody.boxes.press(mut g, 68) == 0x260000 && bloody.boxes.press(mut g, 69) == 0x270000
+}
+
+test "a round or a room needs a name" {
+    let g = bloody.round.Game.new()
+    g.screen = 13
+    g.menu.set.name = "  "
+    assert bloody.boxes.press(mut g, 67) == 0 && g.menu.net.note == "Type your name first."
+    assert bloody.boxes.press(mut g, 69) == 0x220000
+    g.screen = 6
+    for id in [55u32, 56, 57] { assert bloody.boxes.press(mut g, id) == 0 }
+    g.menu.set.name = "Elvira"
+    assert bloody.boxes.press(mut g, 55) != 0 && bloody.boxes.press(mut g, 56) != 0
+    g.screen = 13
+    assert bloody.boxes.press(mut g, 67) == 0x290000
+}

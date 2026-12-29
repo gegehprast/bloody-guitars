@@ -6,15 +6,17 @@ A Guitar Hero style browser game written in [Blood](https://blood-lang.org/). It
 
 Open `web/index.html` in a browser. No server is needed, and songs stay on the device unless you share them. Five songs by the house band are built in.
 
+- **Listen:** click a song to choose and play it, and click again to stop.
+- **Your name:** the game asks for it before your first round.
 - **Title, artist:** change what a song is called. The box opens by itself for a file that doesn't say.
-- **Edit notes:** change the notes of any level.
+- **Edit notes:** change the notes of any level. Your changes go into a copy, so the original stays as it was.
 - **Export:** saves a song with its notes, title and audio as one zip. To bring it back, here or in another browser, use **Add songs** or drop the zip on the page. No need to unpack it.
 
 - **Scores:** the ten best scores on this device for each song and level.
 
 With the server, you can also:
 
-- **Share publicly:** anyone can then find the song with **Find songs**, or open it by link. Opening a room with your own song shares it too.
+- **Share publicly:** anyone can then find, listen to and add the song with **Find songs**, by title, artist or the id after its title, like `#2a5b8b`. House songs can't be shared, but a copy with changed notes can. Opening a room with your own song shares it too. The game first says that players are responsible for what they share, and that copyrighted songs are taken down without notice.
 - **Post a score** to the leaderboard for everyone. Built-in and shared songs have one, as long as their notes are unchanged.
 - **Play with others:** duels and free-for-alls.
 
@@ -45,11 +47,11 @@ Needs Blood 0.0.26, Clang and `wasm-ld`.
 1. Create an application from this repository, with build type **Dockerfile**.
 2. Under **Advanced**, add a volume mounted at `/data`. Without it, each deploy loses the shared songs.
 3. Set `UPLOAD_PASSWORD` under **Environment**. Without it, anyone who finds the site can store files on it.
-4. Add a domain with container port 8080 and HTTPS on. Copying links by button needs HTTPS.
+4. Add a domain with container port 8080 and HTTPS on. Copying room invites by button needs HTTPS.
 
 ### Look after it
 
-- **Take a song down:** delete the files that start with its id from `DATA_DIR`, then restart. The id is in its link.
+- **Take a song down:** delete the files that start with its id from `DATA_DIR`, then restart. The game shows the first six characters of the id after the title. For the whole id, open `/api/songs?q=` with those six characters at the end.
 - **Take a score off:** edit the song's file in `DATA_DIR/scores`. No restart needed. The number at the end of the file name is the level, from 0 (Easy) to 3 (Expert).
 
 Run one copy only: rooms live in its memory, so a deploy or restart closes them. The machine needs an Intel Haswell, AMD Zen or newer processor, or arm64.

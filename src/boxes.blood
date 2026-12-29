@@ -41,7 +41,7 @@ pub struct Record { level: u64, score: f64, percent: i64, streak: u64, best: boo
 /// Use any control on any screen. Returns what the page must do.
 pub fn press(mut g: bloody.round.Game, id: u32) -> u32 {
     g.menu.fresh = false
-    if g.screen == 6 || g.screen == 7 { return bloody.online.press(mut g.menu, id) }
+    if g.screen == 6 || g.screen == 7 || g.screen == 12 || g.screen == 13 { return if g.screen == 13 && id == 69 { DO_BACK } else { bloody.online.press(mut g.menu, id) } }
     if g.screen == 9 { return bloody.board.press(mut g.menu, id) }
     if g.screen == 10 && id == BACK { return DO_BACK }
     if g.screen == 11 { return bloody.find.press(id) }
@@ -92,7 +92,8 @@ pub fn finish(mut g: bloody.round.Game) -> Option<Record> {
 }
 
 /// Draw what belongs over screen 1 (playing), 2 (paused), 3 (results), 4 (title and artist),
-/// 6 (a room), 7 (the upload password), 9 (a leaderboard), 10 (settings) or 11 (search).
+/// 6 (a room), 7 (the upload password), 9 (a leaderboard), 10 (settings), 11 (search) or
+/// 12 (before sharing), 13 (the player's name).
 pub fn show(mut p: bloody.draw.Pen, mut g: bloody.round.Game, screen: u32, dt: f32) {
     let v = g.view
     if screen < 3 {
@@ -107,7 +108,7 @@ pub fn show(mut p: bloody.draw.Pen, mut g: bloody.round.Game, screen: u32, dt: f
     if screen == 2 { paused(mut p, mut g.menu, v) }
     if screen == 3 { results(mut p, mut g.menu, g.round, v, g.chart.length) }
     if screen == 4 { bloody.details.show(mut p, mut g.menu, v) }
-    if screen == 6 || screen == 7 { bloody.online.show(mut p, mut g.menu, v, screen) }
+    if screen == 6 || screen == 7 || screen == 12 || screen == 13 { bloody.online.show(mut p, mut g.menu, v, screen) }
     if screen == 9 { bloody.board.show(mut p, mut g.menu, v) }
     if screen == 10 { bloody.title.settings(mut p, mut g.menu, v) }
     if screen == 11 { bloody.find.show(mut p, mut g.menu, v) }

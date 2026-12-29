@@ -180,7 +180,7 @@ pub fn menu_saved(h: u64, mut out: [u8]) -> u32 {
     write(words, mut out)
 }
 
-/// JSON: {"songs":[{"name","artist","best","top","fixed","shared","known"}],"at"}.
+/// JSON: {"songs":[{"name","artist","best","top","fixed","shared","known","tag"}],"at"}.
 @export("bg_menu_setlist")
 pub fn menu_setlist(h: u64, text: [u8]) {
     let words = std.text.from_utf8_lossy(text)
@@ -221,7 +221,8 @@ pub fn menu_letters(h: u64, widths: [f32]) {
 /// sharing, 19 open a duel, 20 a free-for-all, 21 join, 22 send news now, 23 copy
 /// the invite, 25 leave, 27 go on with the password, 28 use the song in the room,
 /// 29 open the leaderboard, 30 load it, 31 post the score, 32 the main menu, 33 the
-/// settings, 34 back, 35 take the player's score off, 36 search, 37 fetch a find.
+/// settings, 34 back, 35 take the player's score off, 36 search, 37 fetch a find,
+/// 38 agree to share, 39 don't, 40 listen to a find, 41 play under the name just given.
 @export("bg_use")
 pub fn use_control(h: u64, id: u32) -> u32 { std.hot.with_box_mut(h) { mut g: bloody.round.Game => bloody.boxes.press(mut g, id) } }
 
@@ -493,6 +494,15 @@ pub fn board(h: u64, text: [u8]) {
         let given: Option<bloody.board.News> = try std.json.decode<bloody.board.News>(words)
         if given is .Some(n) { g.menu.board.news = n }
         g.menu.fresh = false
+    }
+}
+
+/// Whether the chosen song is being played to listen to.
+@export("bg_menu_sounding")
+pub fn menu_sounding(h: u64, on: bool) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        if g.menu.sounding != on { g.menu.fresh = false }
+        g.menu.sounding = on
     }
 }
 

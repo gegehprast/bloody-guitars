@@ -92,13 +92,19 @@ pub fn search(list: [Listed], words: str) -> Vec<Listed> {
     for i in 0..list.len() {
         let text = std.text.lower("${list[i].name} ${list[i].artist}")
         let fits = true
-        for w in want.split(" ") { if !w.is_empty() && !text.contains(w) { fits = false } }
+        for w in want.split(" ") { if !w.is_empty() && !text.contains(w) && !starts(list[i].id, w) { fits = false } }
         if fits { order.push(i) }
     }
     order.sort_by { a, b => if list[a].at != list[b].at { list[b].at.cmp(list[a].at) } else { b.cmp(a) } }
     let out: Vec<Listed> = []
     for i in order { if out.len() < 50 { out.push(Listed { id: list[i].id.clone(), name: list[i].name.clone(), artist: list[i].artist.clone(), at: list[i].at }) } }
     out
+}
+
+/// Whether a word is the start of a song's id, as in "#2a5b8b". Without the #, six
+/// characters or more, so that short words only look in the titles.
+priv fn starts(id: str, word: str) -> bool {
+    if word.starts_with("#") { id.starts_with(word[1..word.len()]) } else { word.len() >= 6 && id.starts_with(word) }
 }
 
 pub fn Shelf.keep(mut s: Shelf, body: [u8], now: u64) -> Kept needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {

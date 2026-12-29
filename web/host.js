@@ -5,7 +5,7 @@
 {
 const $ = id => document.getElementById(id);
 const DETAILS = 7, EDIT = 8, ONLINE = 45, YOUR_NAME = 52, CODE = 53, PASSWORD = 54, RESUME = 62, AGAIN = 65, POST = 36, WORDS = 39, NAME = 72, SEEK = 88; // control ids in ../src
-const SCREENS = { menu: 0, play: 1, paused: 2, results: 3, details: 4, edit: 5, room: 6, unlock: 7, title: 8, scores: 9, settings: 10, find: 11 }, LEAD = 3;
+const SCREENS = { menu: 0, play: 1, paused: 2, results: 3, details: 4, edit: 5, room: 6, unlock: 7, title: 8, scores: 9, settings: 10, find: 11, consent: 12, name: 13 }, LEAD = 3;
 const calm = matchMedia('(prefers-reduced-motion: reduce)'), coarse = matchMedia('(pointer: coarse)');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -107,14 +107,18 @@ async function addFiles(files) {
 function askDetails() { tell(B.bg_details, JSON.stringify({ name: current.name, artist: current.artist })); show('details'); wanted = NAME; }
 function keepDetails() {
   const { name, artist } = JSON.parse(ask(B.bg_details_kept));
+  if ((!name || name === current.name) && artist === current.artist) { quit(); return; }
+  if (current.key) makeCopy();
   if (name) current.name = name;
   current.artist = artist; changed(current); keepSong(current); quit();
 }
-// The house band's songs are made afresh each time, so only changed notes are kept.
-const keepSong = s => store('readwrite', o => isHouse(s) && !s.chart ? o.delete(s.id) : o.put(isHouse(s) ? { id: s.id, chart: s.chart } : s)).catch(() => notice('unkept'));
+// The house band's songs are made afresh each time, so only their notes are kept.
+// A copy of one has its number in `band`, and `copy` marks a song whose notes may change in place.
+// `chart` holds notes that were changed or came with the song, `carved` those made here.
+const keepSong = s => store('readwrite', o => o.put(isHouse(s) ? { id: s.id, carved: s.carved } : s)).catch(() => notice('unkept'));
 
 // ---------- choosing and analysing ----------
-let current = null, job = 0, buffer = null, asPlain = false;
+let current = null, job = 0, buffer = null;
 
 // Heavy Blood calls run in a worker with its own copy of the module.
 function inWorker(work, transfer) {
@@ -130,8 +134,8 @@ onmessage = ({ data }) => {
     left = view(l, n).slice(); right = view(r, n).slice(); samples = left.map((v, i) => (v + right[i]) / 2);
   }
   const p = lend(samples.length || 1); view(p, samples.length).set(samples);
-  const room = 1 << 20, out = lend(room), n = e.bg_analyse(p, samples.length, data.rate, out, room);
-  postMessage({ left, right, chart: view(out, n).slice() });
+  const room = 1 << 20, out = lend(room), n = data.carve ? e.bg_analyse(p, samples.length, data.rate, out, room) : 0;
+  postMessage({ left, right, chart: data.carve && view(out, n).slice() });
 };`;
     const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' })), w = new Worker(url);
     const end = fn => v => { w.terminate(); URL.revokeObjectURL(url); fn(v); };
@@ -141,35 +145,46 @@ onmessage = ({ data }) => {
 }
 
 const heard = made => { const a = new AudioBuffer({ numberOfChannels: 2, length: made.left.length, sampleRate: 44100 }); a.copyToChannel(made.left, 0); a.copyToChannel(made.right, 1); return a; };
-// `plain` asks for a house band's song with its own notes, for a room.
-async function choose(id, plain = false) {
+// Carving takes a while, so each song is carved once, and again only for a changed game.
+let madeBy = 0; const carver = () => madeBy ||= withBytes(new TextEncoder().encode(BLOODY_WASM), B.bg_crc) >>> 0;
+const carved = s => s.carved?.by === carver() ? s.carved.chart : null;
+// The sound of the last few songs, up to about 160 MB.
+const sounds = new Map();
+function keepSound(id, audio) {
+  sounds.delete(id); sounds.set(id, audio); let size = 0; for (const a of sounds.values()) size += a.length * a.numberOfChannels * 4;
+  for (const [old, a] of sounds) { if (size <= 160e6 || sounds.size === 1) break; sounds.delete(old); size -= a.length * a.numberOfChannels * 4; }
+}
+async function choose(id) {
   const song = songs.find(s => s.id === id) || songs.find(s => s.id === 'demo'), mine = ++job;
-  current = song; asPlain = plain && !!song.chart; tell(B.bg_menu_song, song.id); save();
+  if (sample && sample.key !== song.id) stopSample();
+  current = song; tell(B.bg_menu_song, song.id); save();
   buffer = null; listSongs(); B.bg_menu_stage(game, STAGE.reading);
   try {
     let audio, made;
-    if (isHouse(song)) {
-      made = await inWorker({ rate: 44100, house: song.house });
-      audio = heard(made);
+    if (!song.file) {
+      audio = sounds.get(song.id);
+      if (!audio || !carved(song)) { made = await inWorker({ rate: 44100, house: song.house ?? song.band, carve: !carved(song) }); keepSound(song.id, audio = heard(made)); }
     } else {
-      audio = await new OfflineAudioContext(2, 1, 44100).decodeAudioData(await song.file.arrayBuffer());
+      audio = sounds.get(song.id);
+      if (!audio) keepSound(song.id, audio = await new OfflineAudioContext(2, 1, 44100).decodeAudioData(await song.file.arrayBuffer()));
       if (mine !== job) return;
-      if (!song.chart) {
+      if (!song.chart && !carved(song)) {
         B.bg_menu_stage(game, STAGE.carving);
         const samples = new Float32Array(audio.length), n = audio.numberOfChannels;
         for (let ch = 0; ch < n; ch++) { const d = audio.getChannelData(ch); for (let i = 0; i < d.length; i++) samples[i] += d[i] / n; }
-        made = await inWorker({ samples, rate: audio.sampleRate }, [samples.buffer]);
+        made = await inWorker({ samples, rate: audio.sampleRate, carve: true }, [samples.buffer]);
       }
     }
+    if (made?.chart) { song.carved = { by: carver(), chart: made.chart }; if (songs.includes(song)) keepSong(song); }
     if (mine !== job) return;
-    const d = !plain && song.chart || made.chart, p = blood.lend(d.length);
+    const d = song.chart || carved(song), p = blood.lend(d.length);
     blood.view(p, d.length).set(d); B.bg_load(game, p, d.length); B.blood_free(p, d.length * 4);
     // Without notes there is nothing to play, unless the player took them all out.
     if (song.chart || d[3] || d[4] || d[5] || d[6]) buffer = audio;
   } catch (err) {
     if (mine !== job) return;
     console.error(err);
-    if (isHouse(song)) { B.bg_menu_stage(game, STAGE.failed); return; }
+    if (!song.file) { B.bg_menu_stage(game, STAGE.failed); return; }
     if (screen === 'details') show('menu');
     // Unplayable, so keep it out of the setlist.
     songs = songs.filter(s => s !== song); store('readwrite', s => s.delete(song.id)).catch(() => {});
@@ -180,12 +195,18 @@ async function choose(id, plain = false) {
 // The setlist as Blood shows it: newest first, the house band last.
 const row = () => songs.sort((a, b) => b.added - a.added || (a.house ?? 0) - (b.house ?? 0));
 // The name of a song's leaderboard on the server: only songs everyone can have, with the notes everyone has.
-const boardOf = s => isHouse(s) ? s.chart ? '' : s.id : s.shared || '';
+const boardOf = s => isHouse(s) ? s.id : s.shared || '';
+const sameNotes = (a, b) => !!a && a.length === b?.length && a.every((v, i) => v === b[i]);
+// The house song that this is, or that this is a copy of with the same notes.
+const houseOf = s => isHouse(s) ? s : s.band !== undefined && (!s.chart || sameNotes(s.chart, carved(s))) ? songs.find(o => o.house === s.band) : null;
+// The start of a shared song's id, or for another song with the same title, of a mark made from its own.
+const tagOf = s => isHouse(s) ? '' : s.shared ? s.shared.slice(0, 6) : songs.some(o => o !== s && o.name === s.name && o.artist === s.artist) ? (withBytes(new TextEncoder().encode(s.id), B.bg_crc) >>> 0).toString(16).padStart(8, '0').slice(0, 6) : '';
 function listSongs() {
-  const list = row().map(s => { const b = [0, 1, 2, 3].map(i => bests[s.id + ':' + i]); return { name: s.name, artist: s.artist, best: b.map(x => x?.percent ?? -1), top: b.map(x => x?.score ?? -1), fixed: isHouse(s), shared: !!s.shared && !!s.key, known: !!boardOf(s) }; });
+  const list = row().map(s => { const b = [0, 1, 2, 3].map(i => bests[s.id + ':' + i]); return { name: s.name, artist: s.artist, best: b.map(x => x?.percent ?? -1), top: b.map(x => x?.score ?? -1), fixed: isHouse(s), shared: !!s.shared && !!s.key, known: !!(boardOf(s) || houseOf(s)), tag: tagOf(s) }; });
   tell(B.bg_menu_setlist, JSON.stringify({ songs: list, at: Math.max(0, songs.indexOf(current)) }));
 }
 function removeSong(s) {
+  sounds.delete(s.id);
   songs = songs.filter(o => o !== s); store('readwrite', o => o.delete(s.id)).catch(() => {});
   if (s === current) choose('demo'); else listSongs();
 }
@@ -224,9 +245,9 @@ function syncControls() {
 }
 function act(what) {
   const song = row()[what & 0xffff];
-  [, () => $('file').click(), startRound, save, () => choose(song.id), () => removeSong(song), pause, resume, quit, goRage, askDetails, openEditor, exportSong, listen, afresh, keepDetails,
+  [, () => $('file').click(), startRound, save, () => pick(song), () => removeSong(song), pause, resume, quit, goRage, askDetails, openEditor, exportSong, listen, afresh, keepDetails,
     shareSong, openRoom, unshare, () => enter(true), () => enter(false), join, sendNow, copyInvite, null, leaveRoom, null, unlock, useInRoom,
-    openScores, loadBoard, postScore, () => show('title'), () => openBox('settings'), back, takeScore, openFind, () => fetchFound(what & 0xffff)][what >>> 16]?.();
+    openScores, loadBoard, postScore, () => show('title'), () => openBox('settings'), back, takeScore, openFind, () => fetchFound(what & 0xffff), agree, refuse, () => hear(what & 0xffff), () => startRound()][what >>> 16]?.();
 }
 over.onclick = e => { const id = idOf(e); if (drag?.moved) { e.preventDefault(); return; } if (!id || e.target.type === 'text') return; act(B.bg_use(game, id)); if (screen === 'edit' && e.detail) e.target.blur(); };
 over.oninput = e => {
@@ -235,7 +256,7 @@ over.oninput = e => {
   else { B.bg_menu_slide(game, idOf(e), +e.target.value); save(); }
 };
 over.onkeydown = e => {
-  if (e.target.type === 'text' && e.code === 'Enter' && !e.isComposing) { e.preventDefault(); over.querySelector(`[data-id="${{ [YOUR_NAME]: screen === 'scores' ? POST : 55, [WORDS]: WORDS, [CODE]: 57, [PASSWORD]: 79 }[idOf(e)] || 74}"]`)?.click(); return; }
+  if (e.target.type === 'text' && e.code === 'Enter' && !e.isComposing) { e.preventDefault(); over.querySelector(`[data-id="${{ [YOUR_NAME]: { scores: POST, name: 67 }[screen] || 55, [WORDS]: WORDS, [CODE]: 57, [PASSWORD]: 79 }[idOf(e)] || 74}"]`)?.click(); return; }
   const up = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: 0, ArrowUp: 0 }[e.code];
   if (up === undefined || e.target.getAttribute('role') !== 'radio') return;
   e.preventDefault(); const next = B.bg_menu_turn(game, idOf(e), up); if (screen === 'scores') loadBoard(); else if (screen !== 'edit') save(); syncControls(); over.querySelector(`[data-id="${next}"]`)?.focus();
@@ -294,30 +315,56 @@ let screen = 'title', live = false, ended = false, resuming = 0;
 let home = 'title', behind = 'title';
 function show(name) { screen = name; if (name === 'title' || name === 'menu') home = name; document.body.dataset.screen = name; layout(); playTheme(); }
 function openBox(name) { behind = screen; document.activeElement?.blur(); show(name); }
-function back() { const from = screen; show(behind); wanted = behind === 'results' ? AGAIN : { scores: 25, settings: 26, find: 27 }[from]; }
+function back() { const from = screen; show(behind); wanted = behind === 'results' ? AGAIN : { scores: 25, settings: 26, find: 27, name: 2 }[from]; }
 
 // ---------- music in the menus ----------
-const THEME = 'basement', QUIET = ['title', 'menu', 'details', 'scores', 'settings', 'find'];
+const THEME = 'basement', QUIET = ['title', 'menu', 'details', 'scores', 'settings', 'find', 'consent', 'name'];
 let theme = null, themeAudio = null, touched = false;
 // Browsers allow sound only once the page has been used.
 for (const type of ['pointerup', 'keydown']) addEventListener(type, () => { if (!touched) { touched = true; playTheme(); } }, true);
 function playTheme() {
-  const on = touched && set.theme && set.music > 0 && QUIET.includes(screen) && behind !== 'results' && !live && !document.hidden;
+  if (sample && (screen === 'title' || !QUIET.includes(screen) || live || document.hidden)) { stopSample(); return; }
+  if (sample?.gain) sample.gain.gain.setTargetAtTime(set.music, ac.currentTime, 0.1);
+  const on = touched && !sample && set.theme && set.music > 0 && QUIET.includes(screen) && behind !== 'results' && !live && !document.hidden;
   if (!on) { if (theme) { const { from, gain } = theme, t = ac.currentTime; gain.gain.cancelScheduledValues(t); gain.gain.setTargetAtTime(0, t, 0.12); from.stop(t + 0.8); theme = null; } return; }
   openAudio(); if (ac.state !== 'running') ac.resume();
   if (theme) { theme.gain.gain.setTargetAtTime(set.music * 0.5, ac.currentTime, 0.1); return; }
-  if (!themeAudio) { themeAudio = inWorker({ rate: 44100, house: songs.find(s => s.id === THEME).house }).then(heard); themeAudio.then(a => { themeAudio = a; playTheme(); }, () => {}); return; }
+  if (!themeAudio) { themeAudio = inWorker({ rate: 44100, house: houseSong(THEME).house }).then(heard); themeAudio.then(a => { themeAudio = a; playTheme(); }, () => {}); return; }
   if (themeAudio instanceof Promise) return;
   const from = ac.createBufferSource(), gain = ac.createGain(); from.buffer = themeAudio; from.loop = true;
   gain.gain.setValueAtTime(0, ac.currentTime); gain.gain.setTargetAtTime(set.music * 0.5, ac.currentTime, 0.5);
   from.connect(gain).connect(ac.destination); from.start(); theme = { from, gain };
 }
 
+// ---------- listening while exploring ----------
+// A click on a song plays it, and another click stops it. `key` says which song;
+// without `from`, it is still being made ready.
+let sample = null;
+function showSample() { B.bg_menu_sounding(game, !!sample?.from && sample.key === current?.id); if (screen === 'find') showFound(foundNote); }
+function stopSample() {
+  const was = sample; if (!was) return; sample = null;
+  if (was.from) { const t = ac.currentTime; was.from.onended = null; was.gain.gain.setTargetAtTime(0, t, 0.05); was.from.stop(t + 0.4); }
+  showSample(); playTheme();
+}
+function startSample(audio) {
+  openAudio(); ac.resume(); const from = ac.createBufferSource(), gain = ac.createGain(), mine = sample;
+  from.buffer = audio; gain.gain.value = set.music; from.connect(gain).connect(ac.destination); from.start();
+  Object.assign(mine, { from, gain }); from.onended = () => { if (sample === mine) { sample = null; showSample(); playTheme(); } };
+  showSample();
+}
+async function pick(song) {
+  if (sample?.key === song.id) { stopSample(); return; }
+  stopSample(); const mine = sample = { key: song.id }; playTheme();
+  if (song !== current || !buffer) await choose(song.id);
+  if (sample !== mine) return;
+  if (current === song && buffer) startSample(buffer); else stopSample();
+}
+
 // With others, the round begins after `wait` seconds, for everyone at once.
 function startRound(wait) {
   const online = wait !== undefined;
   if (!buffer) return;
-  if (!online && asPlain) { const id = current.id; choose(id).then(() => { if (buffer && !asPlain && screen === 'menu') startRound(); }); return; }
+  if (!online && !set.name.trim()) { note(''); openBox('name'); wanted = YOUR_NAME; return; }
   openAudio(); ac.resume(); stopSource(); document.activeElement?.blur();
   sendDevice(); B.bg_net_begin(game, online); B.bg_start(game); together = online;
   live = true; ended = false; resuming = 0; pending = null; behind = 'menu';
@@ -335,7 +382,8 @@ function pause() { if (screen !== 'play' || ended) return; resuming = 0; if (!to
 function resume() { if (screen !== 'paused') return; document.activeElement?.blur(); for (let l = 0; l < 5; l++) B.bg_release(game, l); show('play'); if (!together) resuming = performance.now() + 1500; }
 function quit() {
   if (together && live && (screen === 'play' || screen === 'paused')) { B.bg_net_quit(game); sendNow(); stopSource(); live = false; B.bg_quit(game); openRoom(); return; }
-  const from = screen; stopListening(); keepNotes(); stopSource(); ac?.resume(); live = false; B.bg_quit(game); behind = 'menu'; show(from === 'room' || from === 'unlock' ? home : 'menu'); listSongs(); wanted = { details: DETAILS, edit: EDIT, room: ONLINE, unlock: ONLINE }[from] || 0; }
+  const from = screen; stopListening(); keepNotes(); stopSource(); ac?.resume(); live = false; B.bg_quit(game); behind = 'menu'; show(from === 'room' || from === 'unlock' ? home : 'menu'); listSongs(); wanted = { details: DETAILS, edit: EDIT, room: ONLINE, unlock: ONLINE }[from] || 0; 
+  if (copied && screen === 'menu') words(`Your changes are in a copy${tagOf(copied) && ', #' + tagOf(copied)}. The original is as it was.`); copied = null; }
 
 // Blood decides what happened; this makes it audible.
 function react() {
@@ -364,7 +412,7 @@ function dropScores(song, level) { const k = song.id + ':' + level; delete bests
 function noteScore({ level, score, percent, streak, nofail }) {
   const k = current.id + ':' + level, list = scores[k] || [], mine = { name: set.name.trim() || 'You', score, percent, at: Date.now() };
   scores[k] = [...list, mine].sort((a, b) => b.score - a.score).slice(0, 10); write('bg-scores', scores);
-  pending = { id: current.id, board: asPlain ? '' : boardOf(current), level, score, percent, streak, nofail, at: mine.at };
+  pending = { id: current.id, board: boardOf(current), level, score, percent, streak, nofail, at: mine.at };
 }
 // A secret that lets the server know this player again.
 function player() { let key = read('bg-player', ''); if (!key) { key = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join(''); write('bg-player', key); } return key; }
@@ -384,7 +432,7 @@ async function loadBoard(method = 'GET') {
     done(); return;
   }
   const board = boardOf(song);
-  if (!board) { news.note = isHouse(song) ? "You changed this song's notes, so its scores stay on this device." : 'Share this song publicly to give it a leaderboard for everyone.'; done(); return; }
+  if (!board) { news.note = houseOf(song) ? 'These are the notes of the house song. Play that one for the leaderboard.' : 'Share this song publicly to give it a leaderboard for everyone.'; done(); return; }
   if (method === 'GET') { news.note = 'Loading…'; done(); news.note = ''; }
   const body = method === 'POST' ? JSON.stringify({ name: set.name, score: fresh.score, percent: fresh.percent, streak: fresh.streak }) : undefined;
   const answer = await fetch(`/api/scores/${board}/${level}`, { method, headers: { 'X-Player': player(), ...body && { 'Content-Type': 'application/json' } }, body, signal: AbortSignal.timeout(8000) }).catch(() => null);
@@ -404,8 +452,8 @@ async function loadBoard(method = 'GET') {
 const postScore = () => { if (pending) loadBoard('POST'); }, takeScore = () => loadBoard('DELETE');
 
 // ---------- finding shared songs ----------
-let found = [], looking = 0, lookTimer = 0;
-const showFound = note => tell(B.bg_found, JSON.stringify({ songs: found.map(s => ({ name: s.name, artist: s.artist, have: songs.some(o => o.shared === s.id) })), note }));
+let found = [], looking = 0, lookTimer = 0, foundNote = '';
+const showFound = note => { foundNote = note; tell(B.bg_found, JSON.stringify({ songs: found.map(s => ({ name: s.name, artist: s.artist, tag: s.id.slice(0, 6), have: songs.some(o => o.shared === s.id), sounding: sample?.key === 'found:' + s.id && !!sample.from })), note })); };
 function openFind() { openBox('find'); wanted = WORDS; showFound(''); search(over.querySelector(`[data-id="${WORDS}"]`)?.value ?? lastWords, 0); }
 let lastWords = '';
 function search(words, after) {
@@ -420,15 +468,26 @@ function search(words, after) {
 async function fetchFound(i) {
   const it = found[i]; if (!it) return;
   const mine = ++looking; showFound('Fetching the song…');
-  try { const song = await fetchSong(it.id); if (mine !== looking || screen !== 'find') { listSongs(); return; } notice('none'); show('menu'); choose(song.id); }
+  try { const song = await fetchSong(it.id); if (mine !== looking || screen !== 'find') { listSongs(); return; } notice('none'); if (sample?.key === 'found:' + it.id) sample.key = song.id; show('menu'); await choose(song.id); showSample(); }
   catch (err) { if (mine === looking) showFound(err.message); }
+}
+
+// Listen to a song that was found, without adding it.
+async function hear(i) {
+  const it = found[i]; if (!it) return; const key = 'found:' + it.id;
+  if (sample?.key === key) { stopSample(); return; }
+  stopSample(); const mine = sample = { key }; playTheme(); showFound('Fetching the song…');
+  try {
+    const song = songs.find(s => s.shared === it.id) || await loadShared(it.id); if (sample !== mine) return;
+    openAudio(); const audio = await ac.decodeAudioData(await song.file.arrayBuffer()); if (sample !== mine) return;
+    foundNote = ''; startSample(audio);
+  } catch (err) { if (sample === mine) { stopSample(); showFound(err instanceof DOMException ? 'This browser cannot play that song.' : err.message); } }
 }
 
 // ---------- the notes editor ----------
 let listening = false, keepAt = 0;
 function openEditor() {
   if (!buffer) return;
-  if (asPlain) { const id = current.id; choose(id).then(() => { if (buffer && screen === 'menu') openEditor(); }); return; }
   document.activeElement?.blur(); B.bg_edit_open(game); show('edit'); }
 function listen() {
   if (listening) { stopListening(); return; }
@@ -441,17 +500,32 @@ function listen() {
   startAt = ac.currentTime + 0.05 - at; source.start(ac.currentTime + 0.05, at); syncClock(true);
 }
 function stopListening() { if (!listening) return; listening = false; stopSource(); B.bg_edit_run(game, false); }
+// An original keeps its notes, and so does a song that is public: changes go into a copy.
+const inPlace = s => !!s.copy && !s.shared;
+let copied = null;
+function copyOf(from) {
+  const { house, shared, key, ...rest } = from, song = { ...rest, id: `copy:${Date.now()}:${from.id}`, added: Date.now(), copy: true };
+  if (house !== undefined) song.band = house;
+  songs.push(song); return song;
+}
+function makeCopy() {
+  const from = current; current = copied = copyOf(from); if (sample?.key === from.id) sample.key = current.id;
+  if (buffer) keepSound(current.id, buffer); tell(B.bg_menu_song, current.id); save(); listSongs();
+}
 // Blood changes the notes; store them, and drop the best scores they were made on.
 function keepNotes() {
   const levels = B.bg_edit_touched(game); if (!levels) return;
   let n = B.bg_chart(game, 0, 0); const p = blood.lend(n); n = B.bg_chart(game, p, n);
-  current.chart = blood.view(p, n).slice(); B.blood_free(p, n * 4);
+  const chart = blood.view(p, n).slice(); B.blood_free(p, n * 4);
+  if (!inPlace(current)) { if (sameNotes(chart, current.chart || carved(current))) return; makeCopy(); }
+  current.chart = chart;
   for (let l = 0; l < 4; l++) if (levels >> l & 1) dropScores(current, l); changed(current); keepSong(current);
 }
 async function afresh() {
-  stopListening(); B.bg_edit_touched(game); const song = current, at = B.bg_edit_at(game);
-  delete song.chart; changed(song); for (let l = 0; l < 4; l++) dropScores(song, l);
-  keepSong(song); await choose(song.id);
+  stopListening(); B.bg_edit_touched(game); if (current.chart && !inPlace(current)) makeCopy();
+  const song = current, at = B.bg_edit_at(game);
+  if (inPlace(song)) { delete song.chart; changed(song); for (let l = 0; l < 4; l++) dropScores(song, l); keepSong(song); }
+  await choose(song.id);
   if (current === song && buffer && screen === 'edit') { B.bg_edit_open(game); B.bg_edit_seek(game, at); }
 }
 function editFrame(ms) {
@@ -523,7 +597,7 @@ async function importSong(file) {
 let served = false, room = null, seat = '', asking = false, askTimer = 0, roomSong = '', afterUnlock = null;
 const note = text => tell(B.bg_net_note, text), words = text => tell(B.bg_menu_tell, text, NOTICE.words);
 // A song that was changed is no longer the one that was shared.
-function changed(song) { delete song.shared; delete song.key; }
+function changed(song) { delete song.shared; delete song.key; if (agreed === song) agreed = null; }
 const WHY = { 'no room': 'There is no room with that code.', full: 'That room is full.', playing: 'That room is in the middle of a round. Try again when it ends.', busy: 'The server is full. Try again later.' };
 
 // The file for one song: a mark, a line of JSON, its notes, the audio.
@@ -536,6 +610,7 @@ async function songFile(song) {
 async function upload(song, say) {
   if (song.shared) return song.shared;
   if (song !== current || !buffer) return;
+  if (agreed !== song) throw 'consent';
   const body = await songFile(song);
   if (body.size > served.most * 1048576) { say(`This song is too big for the server, which takes up to ${served.most} MB.`); return; }
   say('Uploading…');
@@ -546,39 +621,49 @@ async function upload(song, say) {
   keepSong(song); say(''); listSongs(); return id;
 }
 // Do something that uploads; if the server wants its password first, ask and then do it again.
-async function uploading(work) { try { await work(); } catch (err) { if (err !== 'password') throw err; afterUnlock = work; note(sessionStorage.getItem('bg-password') ? 'That is not the password.' : ''); show('unlock'); wanted = PASSWORD; } }
+async function uploading(work) { try { await work(); } catch (err) { if (err === 'consent') { afterUnlock = work; show('consent'); wanted = 69; return; } if (err !== 'password') throw err; afterUnlock = work; note(sessionStorage.getItem('bg-password') ? 'That is not the password.' : ''); show('unlock'); wanted = PASSWORD; } }
+// Before a song goes public, its owner agrees to what that means. Asked again for each song.
+let agreed = null;
+function agree() { agreed = current; const work = afterUnlock; afterUnlock = null; show(room ? 'room' : 'menu'); if (work) uploading(work); }
+function refuse() { afterUnlock = null; if (room) { show('room'); note('Your song was not shared. Choose another one for the room.'); } else quit(); }
 function unlock() { sessionStorage.setItem('bg-password', over.querySelector(`[data-id="${PASSWORD}"]`)?.value || ''); const work = afterUnlock; afterUnlock = null; note(''); show(room ? 'room' : 'menu'); if (work) uploading(work); }
 async function copy(link, say) { try { await navigator.clipboard.writeText(link); say('Link copied: ' + link); } catch { say(link); } }
-const shareSong = () => uploading(async () => { const id = await upload(current, words); if (id) await copy(`${location.origin}/?song=${id}`, text => words('Anyone can now find and play this song. ' + text)); });
+const shareSong = () => uploading(async () => { if (await upload(current, words)) words('Anyone can now find and play this song.'); });
 async function unshare() {
   const song = current, answer = await fetch('/api/songs/' + song.shared, { method: 'DELETE', headers: { 'X-Key': song.key } }).catch(() => null);
   if (!answer?.ok && answer?.status !== 404) { words('Could not reach the server. Try again.'); return; }
-  changed(song); keepSong(song); listSongs(); words('The link no longer works. People who already have the song keep it.');
+  changed(song); keepSong(song); listSongs(); words('Nobody can find the song any more. People who already have it keep it.');
 }
 
-// Fetch a shared song into the setlist, unless it is there already.
-async function fetchSong(id) {
-  const have = songs.find(s => s.shared === id); if (have) return have;
+// Get a shared song from the server. The last one is kept, to listen first and add after.
+let lastLoaded = null;
+async function loadShared(id) {
+  if (lastLoaded?.shared === id) return lastLoaded;
   const answer = await fetch('/api/songs/' + id).catch(() => null); if (!answer?.ok) throw Error(answer?.status === 404 ? 'That song is no longer shared.' : 'Could not fetch the song.');
   const all = new Uint8Array(await answer.arrayBuffer()), end = all.indexOf(10, 8), about = JSON.parse(new TextDecoder().decode(all.subarray(8, end)));
   const chart = new Float32Array(all.slice(end + 1, end + 1 + about.chart).buffer), p = blood.lend(chart.length); blood.view(p, chart.length).set(chart);
   const sound = B.bg_chart_ok(p, chart.length); B.blood_free(p, chart.length * 4); if (!sound) throw Error('That song is damaged.');
-  const again = songs.find(s => s.shared === id); if (again) return again;
-  const song = { id: `shared:${id}:${Date.now()}`, name: String(about.name).slice(0, 120), artist: String(about.artist).slice(0, 120), added: Date.now(), ext: about.ext, chart, shared: id, file: new Blob([all.subarray(end + 1 + about.chart)]) };
+  return lastLoaded = { id: `shared:${id}:${Date.now()}`, name: String(about.name).slice(0, 120), artist: String(about.artist).slice(0, 120), added: Date.now(), ext: about.ext, chart, shared: id, file: new Blob([all.subarray(end + 1 + about.chart)]) };
+}
+// Put a shared song into the setlist, unless it is there already.
+async function fetchSong(id) {
+  const have = () => songs.find(s => s.shared === id); if (have()) return have();
+  const got = await loadShared(id); if (have()) return have();
+  const song = { ...got, id: `shared:${id}:${Date.now()}`, added: Date.now() };
   songs.push(song); keepSong(song); return song;
 }
 
 const houseSong = id => songs.find(s => isHouse(s) && s.id === id);
-const isRoomSong = () => room && (houseSong(room.song) ? current?.id === room.song && (asPlain || !current.chart) : !!room.song && current?.shared === room.song);
+const isRoomSong = () => room && (houseSong(room.song) ? current?.id === room.song : !!room.song && current?.shared === room.song);
 // Get the room's song ready, whatever was chosen here meanwhile.
 async function readySong() {
   const id = room?.song; if (!id || isRoomSong() || roomSong === id) return;
   roomSong = id;
-  try { const song = houseSong(id) || await fetchSong(id); if (room?.song === id && (screen === 'room' || screen === 'results')) await choose(song.id, isHouse(song)); }
+  try { const song = houseSong(id) || await fetchSong(id); if (room?.song === id && (screen === 'room' || screen === 'results')) await choose(song.id); }
   catch (err) { note(err.message); await new Promise(r => setTimeout(r, 4000)); }
   if (roomSong === id) roomSong = '';
 }
-function openRoom() { if (current) keepNotes(); show('room'); if (room) readySong(); else wanted = set.name ? 55 : YOUR_NAME; }
+function openRoom() { if (current) keepNotes(); show('room'); if (room) readySong(); else wanted = set.name.trim() ? 55 : YOUR_NAME; }
 async function call(path, body) { return fetch('/api/rooms' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: typeof body === 'string' ? body : JSON.stringify(body), signal: AbortSignal.timeout(8000) }); }
 async function sit(path, body) {
   openAudio(); ac.resume(); // while a press allows it
@@ -591,7 +676,7 @@ const join = () => sit('/' + (over.querySelector(`[data-id="${CODE}"]`)?.value |
 // The host's song and level for the room.
 const useInRoom = () => uploading(async () => {
   if (screen !== 'room') show('room');
-  const song = current, id = isHouse(song) && !song.chart ? song.id : await upload(song, note);
+  const song = current, id = houseOf(song)?.id || await upload(song, note);
   if (id) { tell(B.bg_net_offer, JSON.stringify({ song: id, title: song.name, artist: song.artist })); sendNow(); }
 });
 function settle(text) {
@@ -626,10 +711,9 @@ async function meetServer() {
   const answer = await fetch('/api/hello').catch(() => null), hello = answer?.ok ? await answer.json().catch(() => null) : null;
   if (!hello?.ok) return;
   served = hello; B.bg_net_server(game);
-  const link = new URLSearchParams(location.search), song = link.get('song'), code = link.get('room'), old = JSON.parse(sessionStorage.getItem('bg-room') || 'null');
-  if (song || code) history.replaceState(null, '', location.pathname);
-  if (song && /^[0-9a-f]{32}$/.test(song)) { show('menu'); words('Fetching the song…'); try { const s = await fetchSong(song); notice('none'); choose(s.id); } catch (err) { words(err.message); } }
-  if (code) { tell(B.bg_field, code, CODE); openRoom(); wanted = set.name ? 57 : YOUR_NAME; }
+  const link = new URLSearchParams(location.search), code = link.get('room'), old = JSON.parse(sessionStorage.getItem('bg-room') || 'null');
+  if (code) history.replaceState(null, '', location.pathname);
+  if (code) { tell(B.bg_field, code, CODE); openRoom(); wanted = set.name.trim() ? 57 : YOUR_NAME; }
   else if (old) { const back = await call('/' + old.code, { seat: old.seat }).catch(() => null); if (back?.ok) { seat = old.seat; settle(await back.text()); openRoom(); } else sessionStorage.removeItem('bg-room'); }
 }
 
@@ -642,7 +726,8 @@ function goRage() { if (playing()) B.bg_rage(game); }
 
 addEventListener('keydown', e => {
   if ((screen === 'menu' || screen === 'settings') && tell(B.bg_menu_bind, e.code)) { e.preventDefault(); save(); return; }
-  if (e.code === 'Escape' && ['scores', 'settings', 'find'].includes(screen)) { back(); return; }
+  if (e.code === 'Escape' && ['scores', 'settings', 'find', 'name'].includes(screen)) { back(); return; }
+  if (e.code === 'Escape' && screen === 'consent') { refuse(); return; }
   if (e.code === 'Escape' && screen === 'menu') { show('title'); return; }
   if (e.code === 'Enter' && screen === 'title' && !e.repeat && !idOf(e)) { e.preventDefault(); show('menu'); return; }
   if (e.code === 'Escape' && ['details', 'edit', 'room', 'unlock'].includes(screen)) { quit(); return; }
@@ -768,5 +853,8 @@ addEventListener('resize', layout);
 document.body.dataset.screen = screen; audible = true; sendDevice(); listSongs(); sendLetters(); layout(); requestAnimationFrame(frame);
 // Canvas text doesn't load fonts by itself.
 Promise.all(['500 18px "Barlow Condensed"', '700 18px "Barlow Condensed"', '18px "New Rocker"'].map(f => document.fonts.load(f))).catch(() => {}).then(sendLetters);
-store('readonly', s => s.getAll()).then(all => { for (const own of all) { const s = houseSong(own.id); if (s) s.chart = own.chart; } songs = songs.concat(all.filter(s => !songs.some(o => o.id === s.id))); }).catch(() => {}).finally(() => { if (!current) choose(set.song); meetServer(); });
+store('readonly', s => s.getAll()).then(all => { const old = []; for (const own of all) { const s = houseSong(own.id); if (s) { s.carved = own.carved; if (own.chart) old.push([s, own.chart]); } }
+  // Changed notes used to be kept with the house song itself.
+  for (const [s, chart] of old) { const song = copyOf(s); song.chart = chart; keepSong(song); keepSong(s); for (let l = 0; l < 4; l++) { const a = s.id + ':' + l, b = song.id + ':' + l; if (bests[a]) bests[b] = bests[a]; if (scores[a]) scores[b] = scores[a]; dropScores(s, l); } }
+  songs = songs.concat(all.filter(s => !songs.some(o => o.id === s.id))); }).catch(() => {}).finally(() => { if (!current) choose(set.song); meetServer(); });
 }

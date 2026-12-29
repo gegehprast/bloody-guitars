@@ -103,7 +103,7 @@ A canvas is only a picture, so on its own it wouldn't work with the Tab key or a
 
 `src/editor.blood` draws a flat neck that scrolls through the song, and changes the chart directly. New notes snap to a grid cut from the song's beats, so they stay in time even if the band speeds up. A note placed next to an existing one takes its exact time, because notes only make a chord if their times are equal. A click always adds, even if notes are so close that their skulls overlap. Removing has its own inputs: the right mouse button, the eraser, or Delete. Each change keeps the notes from before it, for undo.
 
-The page saves a changed chart with its song, and the song is no longer analysed when you choose it. "Start over" throws the chart away and analyses the song again. A changed level loses its best score, since that was made on other notes.
+The first change makes a copy of the song, and the original keeps its notes, its scores and its public version. Later changes go into the same copy, until you share it: then the next change makes a new copy. Changing the title of a song you shared makes a copy too. The page saves the changed chart with the copy. "Start over" throws that chart away and goes back to the notes carved from the music. A changed level loses its best score, since that was made on other notes.
 
 ## Exporting and importing
 
@@ -141,13 +141,13 @@ On each frame while you play, the page calls `bg_tick`, `bg_events` and `bg_fram
 
 ## What is saved
 
-Everything stays in the browser, except songs you share. Added songs go in IndexedDB. Settings and best scores go in local storage. Blood writes the settings as JSON and reads them back. Charts aren't saved unless you changed them or got them from someone: they are made again each time a song is chosen. The ten best scores of each song and level are kept too. Autoplay and failed rounds don't count.
+Everything stays in the browser, except songs you share. Added songs go in IndexedDB. Settings and best scores go in local storage. Blood writes the settings as JSON and reads them back. Each song's notes are carved once and saved with it. They are carved again only after an update of the game, unless you changed them or got them from someone. The ten best scores of each song and level are kept too. Autoplay and failed rounds don't count.
 
 ## The server
 
 `server/` is a second Blood program. It gives out the game's files, keeps shared songs, and runs rooms. The page asks for `/api/hello` when it opens. Without an answer, it hides everything that needs the server.
 
-**Shared songs.** The page sends one file with the title, the notes and the audio. The server names it by a hash of its content, so sharing the same song twice keeps one copy. Whoever shared it first gets a secret key, and only that key can remove it. The page checks the notes it receives before using them. Every shared song is public: a search looks for each word in the titles and artists, newest songs first.
+**Shared songs.** The page sends one file with the title, the notes and the audio. The server names it by a hash of its content, so sharing the same song twice keeps one copy. Whoever shared it first gets a secret key, and only that key can remove it. The page checks the notes it receives before using them. The house band's songs can't be shared as they are, since every copy of the game has them; a copy with changed notes can. Every shared song is public: a search looks for each word in the titles and artists, or at the start of the id, newest songs first.
 
 **Leaderboards.** A score stays on the device until the player posts it. The server keeps the best hundred for each song and level, one for each player. Each browser makes up a secret, which lets it replace or remove its own score; the server stores only a hash of it. Scores only compare on the same notes, so a song with changed notes has no shared leaderboard, and scores made with No fail aren't taken.
 

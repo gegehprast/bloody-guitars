@@ -31,3 +31,13 @@ test "a search finds every word in the title or artist, newest first" {
     assert ids(bloody_server.songs.search(list, "one TÉST")) == "1"
     assert bloody_server.songs.search(list, "missing").is_empty()
 }
+
+test "a search finds a song by the start of its id" {
+    let list: Vec<bloody_server.songs.Listed> = [one("2a5b8bcc01", "Same", "", 5), one("2a77e0dd02", "Same", "", 9), one("ffffffff03", "Track #2 2a5", "", 7)]
+    assert ids(bloody_server.songs.search(list, "#2A5b8b")) == "2a5b8bcc01"
+    assert ids(bloody_server.songs.search(list, "2a5b8b")) == "2a5b8bcc01"
+    assert ids(bloody_server.songs.search(list, "same #2a77")) == "2a77e0dd02"
+    assert ids(bloody_server.songs.search(list, "2a5")) == "ffffffff03"
+    assert ids(bloody_server.songs.search(list, "#2")) == "2a77e0dd02ffffffff032a5b8bcc01"
+    assert bloody_server.songs.search(list, "#5b8b").is_empty()
+}

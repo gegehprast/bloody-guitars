@@ -21,6 +21,9 @@ const START: u32 = 59
 const SHOWN: u32 = 48
 const TITLE: u32 = 70
 const LIST: u32 = 71
+const AGREE: u32 = 68
+const REFUSE: u32 = 69
+const NAMED: u32 = 67
 const INVITE: u32 = 75
 const SWAP: u32 = 76
 const LEAVE: u32 = 77
@@ -36,6 +39,9 @@ const DO_SEND: u32 = 0x160000
 const DO_INVITE: u32 = 0x170000
 const DO_LEAVE: u32 = 0x190000
 const DO_UNLOCK: u32 = 0x1B0000
+const DO_AGREE: u32 = 0x260000
+const DO_REFUSE: u32 = 0x270000
+const DO_NAMED: u32 = 0x290000
 
 const PLAYING: u64 = 1
 const FINISHED: u64 = 2
@@ -173,8 +179,13 @@ priv fn Net.all_set(n: Net) -> bool {
 pub fn press(mut m: bloody.menu.Menu, id: u32) -> u32 {
     m.net.note = ""
     match id {
+        55 | 56 | 57 | 67 if bloody.details.tidy(m.set.name).is_empty() => {
+            m.net.note = "Type your name first."
+            0
+        }
         55 => DO_DUEL,
         56 => DO_ALL,
+        67 => DO_NAMED,
         57 => {
             if m.net.code.len() == 5 { return DO_JOIN }
             m.net.note = "A room code has five letters."
@@ -188,6 +199,8 @@ pub fn press(mut m: bloody.menu.Menu, id: u32) -> u32 {
             m.net.start = m.net.room.round + 1
             DO_SEND
         }
+        68 => DO_AGREE,
+        69 => DO_REFUSE,
         75 => DO_INVITE,
         77 => DO_LEAVE,
         79 => DO_UNLOCK,
@@ -227,7 +240,7 @@ pub fn outcome(n: Net) -> str {
 // ---------- the box ----------
 
 pub fn show(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.View, screen: u32) {
-    if screen == 7 { unlock(mut p, mut m, v) } else if m.net.joined { inside(mut p, mut m, v) } else { outside(mut p, mut m, v) }
+    if screen == 13 { named(mut p, mut m, v) } else if screen == 12 { consent(mut p, mut m, v) } else if screen == 7 { unlock(mut p, mut m, v) } else if m.net.joined { inside(mut p, mut m, v) } else { outside(mut p, mut m, v) }
 }
 
 /// A note in yellow. Returns the height below it.
@@ -346,6 +359,57 @@ priv fn idle(mut p: bloody.draw.Pen, f: bloody.menu.Frame, y: f32, text: str) ->
     p.slab(f.x, y, f.w, 56.0, 6.0, SLAB)
     p.label(text, f.x + f.w / 2.0, y + 28.0, 20.0, DIM, .Bold, .Centre, f.w - 16.0)
     y + 66.0
+}
+
+/// Asked before the first round, since scores go by name.
+priv fn named(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.View) {
+    let words = "It goes on your scores. Others see it when you play together or post a score."
+    let lines = m.wrap(words, 18.0, std.f32.min(420.0, v.w * 0.92) - 56.0)
+    let tall = 56.0 + 54.0 + lines.len().to_f32() * 25.0 + 8.0 + 90.0 + (if m.net.note.is_empty() { 0.0 } else { 33.0 }) + 66.0 + 46.0
+    let (f, from) = bloody.boxes.open(mut p, mut m, v, tall)
+    let y = heading(mut p, mut m, f, from, "Who is playing?")
+    m.offer(f, bloody.menu.Control { id: LIST, role: "text", label: words, x: f.x, y: y, w: f.w, h: lines.len().to_f32() * 25.0 })
+    for line in lines {
+        p.label(line, f.x, y + 12.0, 18.0, BONE, .Regular, .Left, 0.0)
+        y += 25.0
+    }
+    let name = m.set.name.clone()
+    y = bloody.boxes.field(mut p, mut m, f, y + 8.0, NAME, "Your name", name) + 4.0
+    y = remark(mut p, m, f, y)
+    y = bloody.boxes.button(mut p, mut m, f, y, NAMED, "Play", true)
+    bloody.boxes.button(mut p, mut m, f, y, REFUSE, "Cancel", false)
+    p.restore()
+    m.say = m.net.note.clone()
+}
+
+/// What a player agrees to before a song of theirs goes public.
+priv fn consent(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.View) {
+    let song = if m.list.at < m.list.songs.len() { m.list.songs[m.list.at].name.clone() } else { "" }
+    let words: Vec<str> = [
+        "Anyone will be able to find, play and download \"$song\".",
+        "You are responsible for what you share. Only share music that you made or have permission to share.",
+        "Copyrighted songs will be taken down without notice.",
+    ]
+    let wide = std.f32.min(420.0, v.w * 0.92) - 56.0
+    let tall = 56.0 + 54.0 + 8.0 + 66.0 + 46.0
+    for w in words { tall += m.wrap(w, 18.0, wide).len().to_f32() * 25.0 + 12.0 }
+    let (f, from) = bloody.boxes.open(mut p, mut m, v, tall)
+    let y = heading(mut p, mut m, f, from, "Share publicly?")
+    let top = y
+    let spoken = ""
+    for i in 0..words.len() {
+        for line in m.wrap(words[i], 18.0, wide) {
+            p.label(line, f.x, y + 12.0, 18.0, if i == 2 { BILE } else { BONE }, .Regular, .Left, 0.0)
+            y += 25.0
+        }
+        y += 12.0
+        spoken.push("${words[i]} ")
+    }
+    m.offer(f, bloody.menu.Control { id: LIST, role: "text", label: spoken.clone(), x: f.x, y: top, w: f.w, h: y - top })
+    y = bloody.boxes.button(mut p, mut m, f, y + 8.0, AGREE, "Share publicly", true)
+    bloody.boxes.button(mut p, mut m, f, y, REFUSE, "Cancel", false)
+    p.restore()
+    m.say = spoken.clone()
 }
 
 /// Some servers ask for a password before they take a song.
