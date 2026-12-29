@@ -1,0 +1,38 @@
+namespace bloody.details
+
+// The box for a song's title and artist.
+
+const INK: u32 = 0x170507
+const BONE: u32 = 0xF3E3C6
+const DIM: u32 = 0xCDA893
+
+const TITLE: u32 = 70
+const NAME: u32 = 72
+const ARTIST: u32 = 73
+const KEEP: u32 = 74
+const BACK: u32 = 66
+
+/// What the player has typed so far.
+@derive(std.Json)
+pub struct Details { name: str = "", artist: str = "" }
+
+/// Cut to what a song may be called, without line breaks.
+pub fn tidy(s: str) -> str {
+    let one = s.replace("\r", " ").replace("\n", " ")
+    one[0..one.floor_char_boundary(std.num.min(one.len(), 120))].trim()
+}
+
+pub fn show(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.View) {
+    let (f, from) = bloody.boxes.open(mut p, mut m, v, 380.0)
+    p.label("Title and artist", v.w / 2.0, from + 22.0, 38.0, BONE, .Gothic, .Centre, f.w)
+    m.offer(f, bloody.menu.Control { id: TITLE, role: "heading", label: "Title and artist", x: f.x, y: from, w: f.w, h: 44.0 })
+    let y = from + 56.0
+    let name = m.details.name.clone()
+    let artist = m.details.artist.clone()
+    y = bloody.boxes.field(mut p, mut m, f, y, NAME, "Title", name)
+    y = bloody.boxes.field(mut p, mut m, f, y, ARTIST, "Artist", artist) + 8.0
+    y = bloody.boxes.button(mut p, mut m, f, y, KEEP, "Save", true)
+    bloody.boxes.button(mut p, mut m, f, y, BACK, "Cancel", false)
+    p.restore()
+    m.say = ""
+}

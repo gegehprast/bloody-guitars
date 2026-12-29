@@ -1,0 +1,54 @@
+namespace bloody.export_tests
+
+priv fn facts(name: str, artist: str) -> bloody.export.Facts { bloody.export.Facts { name: name.clone(), artist: artist.clone(), audio: "song.mp3", size: 5, crc: std.hash.crc32(std.bytes.of_str("audio")).to_u64() } }
+
+// Times that don't come out even in decimals.
+priv fn odd() -> bloody.chart.Chart {
+    let beats: Vec<f32> = []
+    let notes: Vec<bloody.chart.Note> = []
+    for i in 0..300 {
+        beats.push(0.1 + i.to_f32() / 3.0)
+        notes.push(bloody.chart.Note { t: 0.1 + i.to_f32() / 7.0, lane: i % 5, dur: if i % 9 == 0 { 1.0 / 11.0 } else { 0.0 }, phrase: if i > 200 { 1 } else { -1 } })
+    }
+    bloody.chart.Chart { length: 101.3, bpm: 180.0, shape: Vec.filled(80, 0.7), beats: beats, levels: [[], notes, [], []] }
+}
+
+priv fn file(c: bloody.chart.Chart, f: bloody.export.Facts) -> Vec<u8> {
+    let (head, tail) = bloody.export.zip(c, f)
+    head.push_str("audio")
+    head.push_bytes(tail)
+    std.bytes.Bytes.into_vec(move head)
+}
+
+test "a song comes back exactly as it was" {
+    let c = odd()
+    let z = file(c, facts("Say \"No\"\u{e9}", "AC/DC"))
+    if bloody.export.read(z) is .Some(pair) {
+        assert pair.0.name == "Say \"No\"é" && pair.0.artist == "AC/DC" && pair.0.ext == "mp3" && !pair.0.squeezed
+        assert std.text.from_utf8_lossy(z[pair.0.at..pair.0.at + pair.0.packed]) == "audio"
+        let before = bloody.chart.pack(c)
+        assert pair.1.len() == before.len()
+        for i in 0..before.len() { assert pair.1[i] == before[i] }
+    } else { assert false }
+}
+
+test "broken and foreign files are refused, wherever they are cut" {
+    let z = file(odd(), facts("A", ""))
+    let i: u64 = 0
+    while i < z.len() {
+        assert bloody.export.read(z[0..i]).is_none()
+        i += 97
+    }
+    // Any one byte of the lists at the end, spoiled, must not crash it.
+    for k in z.len() - 180..z.len() {
+        let bad = z.clone()
+        bad[k] = 255
+        let _ = bloody.export.read(bad)
+    }
+    assert bloody.export.read(std.bytes.of_str("not a zip, though long enough to be one")).is_none()
+}
+
+test "names are safe for files and say where they come from" {
+    assert bloody.export.title("Song", "Band") == "Bloody Guitars - Band - Song"
+    assert bloody.export.title(" a/b:c. ", "") == "Bloody Guitars - a_b_c"
+}

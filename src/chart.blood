@@ -423,7 +423,8 @@ priv fn lay_out(taken: [Onset], level: Level, step: f32, length: f32) -> Vec<Not
 }
 
 /// About every 22 seconds, two bars turn bone white: hit them all to earn rage.
-priv fn mark_phrases(mut notes: Vec<Note>, step: f32, length: f32) {
+pub fn mark_phrases(mut notes: Vec<Note>, step: f32, length: f32) {
+    for n in mut notes { n.phrase = -1 }
     let phrase: i64 = 0
     let from: f32 = 10.0
     while from < length - 8.0 {
@@ -460,6 +461,9 @@ pub fn generate(x: [f32], rate: f32) -> Chart {
     Chart { length: length, bpm: (60.0 / step).round(), shape: shape, beats: beats, levels: made }
 }
 
+/// Seconds from one beat to the next, over the whole song.
+pub fn beat_length(c: Chart) -> f32 { if c.beats.len() < 2 { 0.5 } else { (c.beats[c.beats.len() - 1] - c.beats[0]) / (c.beats.len() - 1).to_f32() } }
+
 /// Flat form for the trip out of the worker:
 /// length, bpm, beat count, four note counts, shape, beats, notes.
 pub fn pack(c: Chart) -> Vec<f32> {
@@ -476,6 +480,29 @@ pub fn pack(c: Chart) -> Vec<f32> {
         }
     }
     out
+}
+
+/// Whether `d` is a chart `unpack` can take. Charts also come from strangers.
+pub fn sound(d: [f32]) -> bool {
+    if d.len() < 7 + SHAPE { return false }
+    for v in d { if !(v.abs() < 1000000.0) { return false } }
+    for i in 0..7 { if d[i] < 0.0 { return false } }
+    if d[0] < 0.1 || d[2] < 2.0 { return false }
+    let need = 7 + SHAPE + d[2].to_u64()
+    let at = need
+    for i in 3..7 { need += d[i].to_u64() * 4 }
+    if d.len() != need { return false }
+    for i in 8 + SHAPE..at { if d[i] <= d[i - 1] { return false } }
+    for l in 3..7 {
+        let before: f32 = 0.0
+        for _ in 0..d[l].to_u64() {
+            // Time, lane, length, phrase: in order, on the neck.
+            if d[at] < before || d[at + 1] < 0.0 || d[at + 1] > 4.0 || d[at + 2] < 0.0 || d[at + 3] < -1.0 || d[at + 3] > 1000.0 { return false }
+            before = d[at]
+            at += 4
+        }
+    }
+    true
 }
 
 pub fn unpack(d: [f32]) -> Chart {

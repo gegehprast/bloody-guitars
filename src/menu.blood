@@ -26,6 +26,9 @@ const OPTIONS: u32 = 3
 const HEADING: u32 = 4
 const INTRO: u32 = 5
 const HELP: u32 = 6
+const DETAILS: u32 = 7
+const EDIT: u32 = 8
+const EXPORT: u32 = 9
 const LEVEL: u32 = 10
 const STYLE: u32 = 20
 const KEY: u32 = 30
@@ -43,6 +46,9 @@ const DO_PLAY: u32 = 0x20000
 const DO_SAVE: u32 = 0x30000
 const DO_CHOOSE: u32 = 0x40000
 const DO_REMOVE: u32 = 0x50000
+const DO_DETAILS: u32 = 0xA0000
+const DO_EDIT: u32 = 0xB0000
+const DO_EXPORT: u32 = 0xC0000
 
 /// The stage at which the chosen song can be played: see `Menu.stage`.
 const READY: u32 = 2
@@ -77,7 +83,7 @@ pub struct Setlist { songs: Vec<Song>, at: u64 }
 /// Something the player can use, or read, and where it shows on the page.
 /// Tab passes over it if `skip`.
 @derive(std.Json)
-pub struct Control { id: u32, role: str, label: str, x: f32, y: f32, w: f32, h: f32, on: bool = false, off: bool = false, skip: bool = false, value: f32 = 0.0, low: f32 = 0.0, high: f32 = 0.0, step: f32 = 0.0 }
+pub struct Control { id: u32, role: str, label: str, x: f32, y: f32, w: f32, h: f32, on: bool = false, off: bool = false, skip: bool = false, value: f32 = 0.0, low: f32 = 0.0, high: f32 = 0.0, step: f32 = 0.0, text: str = "" }
 
 @derive(std.Json)
 struct Sheet { say: str, items: Vec<Control> }
@@ -103,6 +109,9 @@ pub struct Menu {
     list_end: f32 = 0.0
     fling: f32 = 0.0
     fling_list: bool = false
+    // The chosen song has no notes on the chosen level.
+    hollow: bool = false
+    details: bloody.details.Details
     // For the display and the results: see `bloody.boxes`.
     ready: bool = false
     corrected: bool = false
@@ -118,7 +127,7 @@ pub struct Menu {
 }
 
 pub fn Menu.new() -> Menu {
-    Menu { set: defaults(), list: Setlist { songs: [], at: 0 }, status: "", notice: "", widths: Vec.filled(196, 0.42), praise: "", say: "", controls: [] }
+    Menu { set: defaults(), list: Setlist { songs: [], at: 0 }, status: "", notice: "", widths: Vec.filled(196, 0.42), praise: "", say: "", controls: [], details: bloody.details.Details {} }
 }
 
 priv fn defaults() -> Settings {
@@ -206,7 +215,9 @@ pub fn Menu.press(mut m: Menu, id: u32) -> u32 {
         return (if id % 2 == 0 { DO_CHOOSE } else { DO_REMOVE }) | i
     }
     if id == ADD { return DO_ADD }
-    if id == PLAY { return if m.phase == READY { DO_PLAY } else { 0 } }
+    if id == PLAY { return if m.phase == READY && !m.hollow { DO_PLAY } else { 0 } }
+    if id == DETAILS { return if m.fixed() { 0 } else { DO_DETAILS } }
+    if id == EDIT || id == EXPORT { return if m.phase != READY { 0 } else if id == EDIT { DO_EDIT } else { DO_EXPORT } }
     if id == OPTIONS {
         m.open = !m.open
         m.binding = .None
@@ -223,6 +234,9 @@ pub fn Menu.press(mut m: Menu, id: u32) -> u32 {
     else { return 0 }
     DO_SAVE
 }
+
+/// The chosen song is the house band's own.
+pub fn Menu.fixed(m: Menu) -> bool { m.list.at >= m.list.songs.len() || m.list.songs[m.list.at].fixed }
 
 /// An arrow key on a difficulty or a style. Returns the control to focus.
 pub fn Menu.turn(mut m: Menu, id: u32, up: bool) -> u32 {
@@ -254,7 +268,7 @@ priv fn Menu.set_key(mut m: Menu, lane: u64, code: str) { if m.strums() { m.set.
 pub fn Menu.tell(mut m: Menu, kind: u32, names: str) {
     m.notice = match kind {
         0 => "",
-        1 => "Skipped $names: not a readable audio file.",
+        1 => "Skipped $names: not audio, or a song exported from Bloody Guitars.",
         2 => "Could not read $names. The file may be damaged or protected.",
         _ => "This browser would not store the song, so it will be gone after a reload.",
     }
@@ -417,7 +431,7 @@ pub fn Menu.show(mut m: Menu, mut p: bloody.draw.Pen, v: bloody.draw.View, c: bl
     m.offer(f, Control { id: INTRO, role: "text", label: intro, x: f.x, y: y, w: f.w, h: tall })
     y += tall + 16.0
 
-    let add = "Add MP3s"
+    let add = "Add songs"
     let drop = "or drop files anywhere"
     p.slab(f.x, y, f.w, 56.0, 6.0, if m.hover == ADD { 0xFFFFFF } else { BONE })
     let first = m.measure(add, 20.0, true)
@@ -517,6 +531,8 @@ priv fn Menu.show_songs(mut m: Menu, mut p: bloody.draw.Pen, f: Frame, y: f32) -
 /// The song's length and shape, its difficulties, and Play.
 priv fn Menu.show_pick(mut m: Menu, mut p: bloody.draw.Pen, f: Frame, y: f32, c: bloody.chart.Chart) -> f32 {
     let ready = m.phase == READY
+    m.hollow = ready && m.set.level < c.levels.len() && c.levels[m.set.level].is_empty()
+    let play = ready && !m.hollow
     p.label(m.status, f.x, y + 15.0, TEXT, BONE, .Regular, .Left, f.w)
     if ready && c.shape.len() > 1 {
         let x = f.x + m.measure(m.status, TEXT, false) + 14.0
@@ -543,11 +559,24 @@ priv fn Menu.show_pick(mut m: Menu, mut p: bloody.draw.Pen, f: Frame, y: f32, c:
         m.ring(mut p, id, x, at, w, 54.0)
     }
     let go = at + 66.0
-    p.slab(f.x, go, f.w, 56.0, 6.0, if !ready { RUST } else if m.hover == PLAY { 0xEA3038 } else { BLOOD })
-    p.label("Play", f.x + f.w / 2.0, go + 28.0, 24.0, if ready { 0xFFFFFF } else { DIM }, .Bold, .Centre, 0.0)
-    m.offer(f, Control { id: PLAY, role: "button", label: "Play", off: !ready, x: f.x, y: go, w: f.w, h: 56.0 })
+    p.slab(f.x, go, f.w, 56.0, 6.0, if !play { RUST } else if m.hover == PLAY { 0xEA3038 } else { BLOOD })
+    p.label("Play", f.x + f.w / 2.0, go + 28.0, 24.0, if play { 0xFFFFFF } else { DIM }, .Bold, .Centre, 0.0)
+    m.offer(f, Control { id: PLAY, role: "button", label: "Play", off: !play, x: f.x, y: go, w: f.w, h: 56.0 })
     m.ring(mut p, PLAY, f.x, go, f.w, 56.0)
-    go + 56.0
+    let row = go + 64.0
+    let third = (f.w - 8.0) / 3.0
+    m.tool(mut p, f, f.x, row, third, DETAILS, "Title, artist", "Change the title and artist", !m.fixed())
+    m.tool(mut p, f, f.x + third + 4.0, row, third, EDIT, "Edit notes", "Edit notes", ready)
+    m.tool(mut p, f, f.x + (third + 4.0) * 2.0, row, third, EXPORT, "Export", "Export this song to a file", ready)
+    row + 44.0
+}
+
+/// A small button.
+fn Menu.tool(mut m: Menu, mut p: bloody.draw.Pen, f: Frame, x: f32, y: f32, w: f32, id: u32, text: str, name: str, on: bool) {
+    p.slab(x, y, w, 44.0, 6.0, if !on { SLAB } else if m.hover == id { 0x651C22 } else { RUST })
+    p.label(text, x + w / 2.0, y + 22.0, TEXT, if on { BONE } else { 0x8A5A48 }, .Bold, .Centre, w - 6.0)
+    m.offer(f, Control { id: id, role: "button", label: name.clone(), off: !on, x: x, y: y, w: w, h: 44.0 })
+    m.ring(mut p, id, x, y, w, 44.0)
 }
 
 /// A tick box or a round choice with its text.

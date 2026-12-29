@@ -4,8 +4,8 @@
 // audio output, input events, storage, and replaying Blood's drawing list on canvas.
 {
 const $ = id => document.getElementById(id);
-const RESUME = 62, AGAIN = 65; // control ids in ../src/boxes.blood
-const SCREENS = { menu: 0, play: 1, paused: 2, results: 3 }, LEAD = 3;
+const DETAILS = 7, EDIT = 8, RESUME = 62, AGAIN = 65, NAME = 72, SEEK = 88; // control ids in ../src
+const SCREENS = { menu: 0, play: 1, paused: 2, results: 3, details: 4, edit: 5 }, LEAD = 3;
 const calm = matchMedia('(prefers-reduced-motion: reduce)'), coarse = matchMedia('(pointer: coarse)');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -76,21 +76,39 @@ const notice = (kind, names = '') => tell(B.bg_menu_tell, names, NOTICE[kind]);
 
 async function addFiles(files) {
   notice('none');
-  let last = null; const bad = [];
+  let last = null, bare = false; const bad = [];
   for (const file of files) {
+    if (/\.zip$/i.test(file.name)) {
+      const song = await importSong(file).catch(() => null);
+      if (song) { last = song; bare = false; } else bad.push(file.name);
+      continue;
+    }
     if (!/^audio\//.test(file.type) && !/\.(mp3|wav|ogg|flac|m4a|aac|opus)$/i.test(file.name)) { bad.push(file.name); continue; }
     try {
       const data = await file.arrayBuffer();
       let tag = {}; try { tag = readTag(data); } catch {}
-      const song = { id: file.name + ':' + file.size, name: tag.name || file.name.replace(/\.[^.]+$/, ''), artist: tag.artist || '', added: Date.now(), file: new Blob([data], { type: file.type }) };
-      songs = songs.filter(s => s.id !== song.id).concat(song); last = song;
+      const id = file.name + ':' + file.size, known = songs.find(s => s.id === id);
+      if (known) { last = known; bare = false; continue; } // keep its title, artist and notes
+      const song = { id, name: tag.name || file.name.replace(/\.[^.]+$/, ''), artist: tag.artist || '', added: Date.now(), file: new Blob([data], { type: file.type }) };
+      songs.push(song); last = song; bare = !tag.name || !tag.artist;
       store('readwrite', s => s.put(song)).catch(() => notice('unkept'));
     } catch { bad.push(file.name); }
   }
   if (bad.length) notice('skipped', bad.join(', '));
   listSongs();
   if (last) choose(last.id);
+  if (bare && files.length === 1) askDetails();
 }
+
+// Title and artist: asked for by itself when a file doesn't say.
+function askDetails() { tell(B.bg_details, JSON.stringify({ name: current.name, artist: current.artist })); show('details'); wanted = NAME; }
+function keepDetails() {
+  const { name, artist } = JSON.parse(ask(B.bg_details_kept));
+  if (name) current.name = name;
+  current.artist = artist; keepSong(current); quit();
+}
+// The house band's song is made afresh each time, so only its changed notes are kept.
+const keepSong = s => store('readwrite', o => s.id === 'demo' && !s.chart ? o.delete('demo') : o.put(s.id === 'demo' ? { id: s.id, chart: s.chart } : s)).catch(() => notice('unkept'));
 
 // ---------- choosing and analysing ----------
 let current = null, job = 0, buffer = null;
@@ -132,20 +150,23 @@ async function choose(id) {
     } else {
       audio = await new OfflineAudioContext(2, 1, 44100).decodeAudioData(await song.file.arrayBuffer());
       if (mine !== job) return;
-      B.bg_menu_stage(game, STAGE.carving);
-      const samples = new Float32Array(audio.length), n = audio.numberOfChannels;
-      for (let ch = 0; ch < n; ch++) { const d = audio.getChannelData(ch); for (let i = 0; i < d.length; i++) samples[i] += d[i] / n; }
-      made = await inWorker({ samples, rate: audio.sampleRate }, [samples.buffer]);
+      if (!song.chart) {
+        B.bg_menu_stage(game, STAGE.carving);
+        const samples = new Float32Array(audio.length), n = audio.numberOfChannels;
+        for (let ch = 0; ch < n; ch++) { const d = audio.getChannelData(ch); for (let i = 0; i < d.length; i++) samples[i] += d[i] / n; }
+        made = await inWorker({ samples, rate: audio.sampleRate }, [samples.buffer]);
+      }
     }
     if (mine !== job) return;
-    const d = made.chart, p = blood.lend(d.length);
+    const d = song.chart || made.chart, p = blood.lend(d.length);
     blood.view(p, d.length).set(d); B.bg_load(game, p, d.length); B.blood_free(p, d.length * 4);
-    if (!d[3] && !d[4] && !d[5] && !d[6]) { return; }
-    buffer = audio;
+    // Without notes there is nothing to play, unless the player took them all out.
+    if (song.chart || d[3] || d[4] || d[5] || d[6]) buffer = audio;
   } catch (err) {
     if (mine !== job) return;
     console.error(err);
     if (song.id === 'demo') { B.bg_menu_stage(game, STAGE.failed); return; }
+    if (screen === 'details') show('menu');
     // Unplayable, so keep it out of the setlist.
     songs = songs.filter(s => s !== song); store('readwrite', s => s.delete(song.id)).catch(() => {});
     notice('unreadable', song.name); choose('demo');
@@ -178,12 +199,13 @@ function syncControls() {
   if (said.textContent !== say) said.textContent = say;
   let at = over.firstElementChild;
   for (const c of items) {
-    const tag = { slider: 'input', heading: 'h1', text: 'p' }[c.role] || 'button';
+    const tag = { slider: 'input', field: 'input', heading: 'h1', text: 'p' }[c.role] || 'button';
     let e = old.get(String(c.id)); old.delete(String(c.id));
-    if (!e) { e = document.createElement(tag); e.dataset.id = c.id; if (tag === 'input') e.type = 'range'; if (c.role === 'radio' || c.role === 'checkbox') e.setAttribute('role', c.role); }
+    if (!e) { e = document.createElement(tag); e.dataset.id = c.id; if (tag === 'input') { e.type = c.role === 'field' ? 'text' : 'range'; e.maxLength = 80; e.autocomplete = 'off'; } if (c.role === 'radio' || c.role === 'checkbox') e.setAttribute('role', c.role); }
     if (e === at) at = at.nextElementSibling; else over.insertBefore(e, at);
     Object.assign(e.style, { left: c.x + 'px', top: c.y + 'px', width: c.w + 'px', height: c.h + 'px' });
-    if (tag === 'input') { e.min = c.low; e.max = c.high; e.step = c.step; if (Math.abs(e.value - c.value) > 1e-4) e.value = c.value; e.setAttribute('aria-label', c.label); }
+    if (c.role === 'field') { if (e.value !== c.text) e.value = c.text; e.setAttribute('aria-label', c.label); }
+    else if (tag === 'input') { e.min = c.low; e.max = c.high; e.step = c.step; if (Math.abs(e.value - c.value) > 1e-4) e.value = c.value; e.setAttribute('aria-label', c.label); }
     else if (e.textContent !== c.label) e.textContent = c.label;
     if (tag === 'button') { e.disabled = c.off; e.tabIndex = c.skip ? -1 : 0; }
     if (e.getAttribute('role')) { e.setAttribute('aria-checked', c.on); if (c.role === 'radio') e.tabIndex = c.on ? 0 : -1; }
@@ -195,14 +217,19 @@ function syncControls() {
 }
 function act(what) {
   const song = row()[what & 0xffff];
-  [, () => $('file').click(), startRound, save, () => choose(song.id), () => removeSong(song), pause, resume, quit, goRage][what >>> 16]?.();
+  [, () => $('file').click(), startRound, save, () => choose(song.id), () => removeSong(song), pause, resume, quit, goRage, askDetails, openEditor, exportSong, listen, afresh, keepDetails][what >>> 16]?.();
 }
-over.onclick = e => { const id = idOf(e); if (id && !drag?.moved) act(B.bg_use(game, id)); };
-over.oninput = e => { B.bg_menu_slide(game, idOf(e), +e.target.value); save(); };
+over.onclick = e => { const id = idOf(e); if (!id || drag?.moved || e.target.type === 'text') return; act(B.bg_use(game, id)); if (screen === 'edit' && e.detail) e.target.blur(); };
+over.oninput = e => {
+  if (e.target.type === 'text') tell(B.bg_field, e.target.value, idOf(e));
+  else if (idOf(e) === SEEK) { stopListening(); B.bg_edit_seek(game, +e.target.value); }
+  else { B.bg_menu_slide(game, idOf(e), +e.target.value); save(); }
+};
 over.onkeydown = e => {
+  if (e.target.type === 'text' && e.code === 'Enter' && !e.isComposing) { e.preventDefault(); keepDetails(); return; }
   const up = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: 0, ArrowUp: 0 }[e.code];
   if (up === undefined || e.target.getAttribute('role') !== 'radio') return;
-  e.preventDefault(); const next = B.bg_menu_turn(game, idOf(e), up); save(); syncControls(); over.querySelector(`[data-id="${next}"]`)?.focus();
+  e.preventDefault(); const next = B.bg_menu_turn(game, idOf(e), up); if (screen !== 'edit') save(); syncControls(); over.querySelector(`[data-id="${next}"]`)?.focus();
 };
 over.onpointerover = e => B.bg_hover(game, e.pointerType === 'mouse' ? idOf(e) : 0);
 over.onpointerleave = () => B.bg_hover(game, 0);
@@ -211,7 +238,7 @@ over.addEventListener('focusout', () => B.bg_focus(game, 0));
 over.addEventListener('wheel', e => { if (!e.ctrlKey) B.bg_scroll(game, e.clientY, e.deltaY * (e.deltaMode ? 25 : 1)); }, { passive: true });
 // Drag to scroll by touch. A drag is not a click.
 let drag = null;
-over.addEventListener('pointerdown', e => { drag = e.pointerType === 'mouse' || e.target.type === 'range' ? null : { id: e.pointerId, from: e.clientY, y: e.clientY, t: e.timeStamp, speed: 0, moved: false }; });
+over.addEventListener('pointerdown', e => { drag = e.pointerType === 'mouse' || e.target.type === 'range' || e.target.type === 'text' ? null : { id: e.pointerId, from: e.clientY, y: e.clientY, t: e.timeStamp, speed: 0, moved: false }; });
 over.addEventListener('pointermove', e => {
   if (e.pointerId !== drag?.id || drag.done || !drag.moved && Math.abs(e.clientY - drag.from) < 8) return;
   const by = drag.y - e.clientY; B.bg_scroll(game, drag.from, by);
@@ -240,10 +267,10 @@ function syncClock(hard) {
   drift = hard || Math.abs(d - drift) > 0.06 ? d : drift + (d - drift) * 0.05;
 }
 const songTime = ms => ms / 1000 + drift - startAt - (ac.outputLatency || ac.baseLatency || 0) - set.offset / 1000;
-function clunk() {
+function clunk(pitch = 95) {
   if (!set.effects) return;
   const t = ac.currentTime, o = ac.createOscillator(), g = ac.createGain();
-  o.type = 'square'; o.frequency.setValueAtTime(95 + Math.random() * 50, t); o.frequency.exponentialRampToValueAtTime(50, t + 0.07);
+  o.type = 'square'; o.frequency.setValueAtTime(pitch + Math.random() * pitch / 2, t); o.frequency.exponentialRampToValueAtTime(pitch / 2, t + 0.07);
   g.gain.setValueAtTime(set.effects * 0.22, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
   o.connect(g).connect(ac.destination); o.start(t); o.stop(t + 0.1);
 }
@@ -271,7 +298,7 @@ function startRound() {
 function stopSource() { if (source) { try { source.stop(); } catch {} source.disconnect(); source = null; } }
 function pause() { if (screen !== 'play' || ended) return; resuming = 0; ac.suspend(); show('paused'); wanted = RESUME; }
 function resume() { if (screen !== 'paused') return; document.activeElement?.blur(); for (let l = 0; l < 5; l++) B.bg_release(game, l); show('play'); resuming = performance.now() + 1500; }
-function quit() { stopSource(); ac.resume(); live = false; B.bg_quit(game); show('menu'); listSongs(); }
+function quit() { const from = screen; stopListening(); keepNotes(); stopSource(); ac?.resume(); live = false; B.bg_quit(game); show('menu'); listSongs(); wanted = { details: DETAILS, edit: EDIT }[from] || 0; }
 
 // Blood decides what happened; this makes it audible.
 function react() {
@@ -292,6 +319,98 @@ function finish() {
   show('results'); wanted = AGAIN;
 }
 
+// ---------- the notes editor ----------
+let listening = false, keepAt = 0;
+function openEditor() { if (!buffer) return; document.activeElement?.blur(); B.bg_edit_open(game); show('edit'); }
+function listen() {
+  if (listening) { stopListening(); return; }
+  openAudio(); ac.resume(); stopSource();
+  let at = B.bg_edit_at(game); if (at > buffer.duration - 0.1) at = 0;
+  B.bg_edit_seek(game, at); B.bg_edit_run(game, true); listening = true;
+  source = ac.createBufferSource(); source.buffer = buffer; source.connect(muffle);
+  musicGain.gain.cancelScheduledValues(0); musicGain.gain.value = set.music;
+  muffle.frequency.cancelScheduledValues(0); muffle.frequency.value = 20000;
+  startAt = ac.currentTime + 0.05 - at; source.start(ac.currentTime + 0.05, at); syncClock(true);
+}
+function stopListening() { if (!listening) return; listening = false; stopSource(); B.bg_edit_run(game, false); }
+// Blood changes the notes; store them, and drop the best scores they were made on.
+function keepNotes() {
+  const levels = B.bg_edit_touched(game); if (!levels) return;
+  let n = B.bg_chart(game, 0, 0); const p = blood.lend(n); n = B.bg_chart(game, p, n);
+  current.chart = blood.view(p, n).slice(); B.blood_free(p, n * 4);
+  for (let l = 0; l < 4; l++) if (levels >> l & 1) delete bests[current.id + ':' + l];
+  write('bg-bests', bests); keepSong(current);
+}
+async function afresh() {
+  stopListening(); B.bg_edit_touched(game); const song = current, at = B.bg_edit_at(game);
+  delete song.chart; for (let l = 0; l < 4; l++) delete bests[song.id + ':' + l];
+  write('bg-bests', bests); keepSong(song); await choose(song.id);
+  if (current === song && buffer && screen === 'edit') { B.bg_edit_open(game); B.bg_edit_seek(game, at); }
+}
+function editFrame(ms) {
+  if (listening && ac.state === 'running') {
+    syncClock(); const t = songTime(performance.now());
+    if (t >= buffer.duration) stopListening(); else if (t > B.bg_edit_at(game) && B.bg_edit_follow(game, t)) clunk(700);
+  }
+  if (ms > keepAt) { keepAt = ms + 500; keepNotes(); }
+}
+const EDIT_KEYS = { ArrowUp: 5, ArrowRight: 5, ArrowDown: 6, ArrowLeft: 6, PageUp: 7, PageDown: 8, Home: 9, End: 10, BracketRight: 11, BracketLeft: 12, Equal: 15, NumpadAdd: 15, Minus: 16, NumpadSubtract: 16 };
+function editKey(e) {
+  if (e.defaultPrevented || e.altKey) return;
+  if (e.ctrlKey || e.metaKey) {
+    const key = e.key.toLowerCase(), undo = key === 'z' && !e.shiftKey, redo = key === 'y' || key === 'z' && e.shiftKey;
+    if (undo || redo) { e.preventDefault(); B.bg_edit_key(game, undo ? 13 : 14); }
+    return;
+  }
+  const digit = /^(?:Digit|Numpad)([1-5])$/.exec(e.code), lane = digit ? digit[1] - 1 : set.keys[set.mode].indexOf(e.code), key = EDIT_KEYS[e.code];
+  if (e.code === 'Space' && e.target.tagName !== 'BUTTON') { e.preventDefault(); if (!e.repeat) listen(); }
+  else if (e.code === 'Delete' || e.code === 'Backspace') { e.preventDefault(); stopListening(); B.bg_edit_key(game, 22); }
+  else if (lane >= 0) { if (e.repeat || !buffer) return; if (e.shiftKey) stopListening(); B.bg_edit_key(game, e.shiftKey ? 17 + lane : lane); }
+  else if (key && !(e.target.type === 'range' && key < 11)) { e.preventDefault(); if (key < 11) stopListening(); B.bg_edit_key(game, key); }
+}
+addEventListener('wheel', e => { if (screen === 'edit' && !e.ctrlKey) { stopListening(); B.bg_edit_scroll(game, e.deltaY * (e.deltaMode ? 25 : 1)); } }, { passive: true });
+addEventListener('pagehide', () => keepNotes());
+
+// ---------- export and import ----------
+function wav(audio) { // 16-bit stereo, for the song that has no file
+  const n = audio.length, v = new DataView(new ArrayBuffer(44 + n * 4)), l = audio.getChannelData(0), r = audio.getChannelData(1);
+  [[0, 0x52494646], [8, 0x57415645], [12, 0x666d7420], [36, 0x64617461]].forEach(([at, word]) => v.setUint32(at, word));
+  v.setUint32(4, 36 + n * 4, true); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true);
+  v.setUint32(24, audio.sampleRate, true); v.setUint32(28, audio.sampleRate * 4, true); v.setUint16(32, 4, true); v.setUint16(34, 16, true); v.setUint32(40, n * 4, true);
+  for (let i = 0; i < n; i++) { v.setInt16(44 + i * 4, clamp(l[i], -1, 1) * 32767, true); v.setInt16(46 + i * 4, clamp(r[i], -1, 1) * 32767, true); }
+  return v.buffer;
+}
+function withBytes(bytes, use) { const p = B.blood_alloc(bytes.length + 1, 16) >>> 0; if (!p) throw Error('out of memory'); new Uint8Array(B.memory.buffer, p, bytes.length).set(bytes); try { return use(p, bytes.length); } finally { B.blood_free(p, bytes.length + 1); } }
+const extension = song => song.ext ? song.ext : song.file ? /\.(mp3|wav|ogg|flac|m4a|aac|opus)(?=:\d+$)/i.exec(song.id)?.[1].toLowerCase() || 'mp3' : 'wav';
+async function exportSong() {
+  const song = current, audio = new Uint8Array(song.file ? await song.file.arrayBuffer() : wav(buffer)); if (song !== current) return;
+  const facts = new TextEncoder().encode(JSON.stringify({ name: song.name, artist: song.artist, audio: 'song.' + extension(song), size: audio.length, crc: withBytes(audio, B.bg_crc) >>> 0 }));
+  const part = after => withBytes(facts, (f, fn) => { const n = B.bg_export(game, after, f, fn, 0, 0), p = B.blood_alloc(n, 16) >>> 0; B.bg_export(game, after, f, fn, p, n); const out = new Uint8Array(B.memory.buffer, p, n).slice(); B.blood_free(p, n); return out; });
+  const url = URL.createObjectURL(new Blob([part(0), audio, part(1)], { type: 'application/zip' })), a = document.createElement('a');
+  a.href = url; a.download = withBytes(facts, (f, fn) => { const n = B.bg_export_name(f, fn, page, ROOM * 4); return new TextDecoder().decode(new Uint8Array(B.memory.buffer, page, n)); }) + '.zip'; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+// Read an exported song into the setlist.
+async function importSong(file) {
+  const zip = new Uint8Array(await file.arrayBuffer());
+  const found = withBytes(zip, (z, zn) => {
+    const n = B.bg_import(z, zn, 0, 0); if (!n) return null;
+    const p = B.blood_alloc(n, 16) >>> 0; if (!p) throw Error('out of memory');
+    B.bg_import(z, zn, p, n); const out = new Uint8Array(B.memory.buffer, p, n).slice(); B.blood_free(p, n); return out;
+  });
+  if (!found) return null;
+  const end = found.indexOf(10), about = JSON.parse(new TextDecoder().decode(found.subarray(0, end))), chart = new Float32Array(found.slice(end + 1).buffer);
+  let audio = zip.slice(about.at, about.at + about.packed);
+  if (about.squeezed) audio = withBytes(audio, (a, an) => { const p = B.blood_alloc(about.size + 1, 16) >>> 0; if (!p) throw Error('out of memory'); const good = B.bg_inflate(a, an, p, about.size), out = good && new Uint8Array(B.memory.buffer, p, about.size).slice(); B.blood_free(p, about.size + 1); return out; });
+  if (!audio) return null;
+  // The very same song may be here already. If it was changed since, keep both.
+  const mark = `import:${withBytes(audio, B.bg_crc) >>> 0}:${audio.length}:`, same = songs.find(s => s.id.startsWith(mark) && s.name === about.name && s.artist === about.artist && s.chart?.length === chart.length && s.chart.every((v, i) => v === chart[i]));
+  if (same) return same;
+  const song = { id: mark + Date.now(), name: about.name || file.name.replace(/\.zip$/i, ''), artist: about.artist, added: Date.now(), ext: about.ext, chart, file: new Blob([audio]) };
+  songs.push(song); keepSong(song); return song;
+}
+
 // ---------- input ----------
 const playing = () => screen === 'play' && !ended && !resuming;
 function press(lane, ms) { if (playing()) { B.bg_press(game, lane, songTime(ms)); react(); } }
@@ -301,6 +420,8 @@ function goRage() { if (playing()) B.bg_rage(game); }
 
 addEventListener('keydown', e => {
   if (screen === 'menu' && tell(B.bg_menu_bind, e.code)) { e.preventDefault(); save(); return; }
+  if (e.code === 'Escape' && (screen === 'details' || screen === 'edit')) { quit(); return; }
+  if (screen === 'edit') { editKey(e); return; }
   if (e.code === 'Escape') { if (screen === 'play') pause(); else if (screen === 'paused') resume(); return; }
   if (screen !== 'play' || e.ctrlKey || e.metaKey || e.altKey) return;
   const lane = set.keys[set.mode].indexOf(e.code);
@@ -311,11 +432,20 @@ addEventListener('keydown', e => {
   else if (['Enter', 'ArrowUp', 'ArrowDown'].includes(e.code)) strum(e.timeStamp);
 });
 addEventListener('keyup', e => { const lane = set.keys[set.mode].indexOf(e.code); if (lane >= 0) release(lane); });
-addEventListener('blur', pause);
-document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+addEventListener('blur', () => { pause(); stopListening(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { pause(); stopListening(); keepNotes(); } });
 
 const touches = new Map(), canvas = $('stage');
+let gripping = null;
+addEventListener('pointermove', e => {
+  if (e.pointerId === gripping) B.bg_edit_touch(game, 1, e.clientX, e.clientY, 0);
+  if (screen === 'edit') { const over = e.pointerType === 'mouse' && e.target === canvas; B.bg_edit_touch(game, 3, over ? e.clientX : -1, over ? e.clientY : -1, 0); }
+});
+canvas.addEventListener('contextmenu', e => { if (screen === 'edit') e.preventDefault(); });
+addEventListener('pointerup', e => { if (e.pointerId === gripping) { gripping = null; B.bg_edit_touch(game, 2, e.clientX, e.clientY, 0); } });
+addEventListener('pointercancel', e => { if (e.pointerId === gripping) gripping = null; });
 canvas.addEventListener('pointerdown', e => {
+  if (screen === 'edit') { if (e.button === 2) { stopListening(); B.bg_edit_touch(game, 4, e.clientX, e.clientY, 0); } else if (gripping === null && !e.button) { stopListening(); gripping = e.pointerId; B.bg_edit_touch(game, 0, e.clientX, e.clientY, e.pointerType !== 'mouse'); } return; }
   if (screen !== 'play' || e.clientY < innerHeight * 0.45) return;
   e.preventDefault(); const lane = B.bg_lane_at(game, e.clientX);
   touches.set(e.pointerId, lane); press(lane, e.timeStamp); if (set.mode === 'strum') strum(e.timeStamp);
@@ -403,6 +533,7 @@ function frame(ms) {
     if (resuming) { if (ms >= resuming) { resuming = 0; const mine = source; ac.resume().then(() => { if (source === mine) syncClock(true); }); } }
     else if (ac.state === 'running') { syncClock(); B.bg_tick(game, songTime(performance.now())); react(); }
   }
+  if (screen === 'edit') editFrame(ms);
   const n = B.bg_frame(game, SCREENS[screen], ms / 1000, dt, !!resuming, page, ROOM);
   replay(c, blood.view(page, n), n);
   syncControls();
@@ -412,5 +543,5 @@ addEventListener('resize', layout);
 sendDevice(); listSongs(); sendLetters(); layout(); requestAnimationFrame(frame);
 // Canvas text doesn't load fonts by itself.
 Promise.all(['500 18px "Barlow Condensed"', '700 18px "Barlow Condensed"', '18px "New Rocker"'].map(f => document.fonts.load(f))).catch(() => {}).then(sendLetters);
-store('readonly', s => s.getAll()).then(all => { songs = songs.concat(all.filter(s => !songs.some(o => o.id === s.id))); }).catch(() => {}).finally(() => { if (!current) choose(set.song); });
+store('readonly', s => s.getAll()).then(all => { const own = all.find(s => s.id === 'demo'); if (own) songs[0].chart = own.chart; songs = songs.concat(all.filter(s => !songs.some(o => o.id === s.id))); }).catch(() => {}).finally(() => { if (!current) choose(set.song); });
 }

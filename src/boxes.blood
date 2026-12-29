@@ -29,6 +29,7 @@ const DO_PAUSE: u32 = 0x60000
 const DO_RESUME: u32 = 0x70000
 const DO_QUIT: u32 = 0x80000
 const DO_RAGE: u32 = 0x90000
+const DO_KEEP: u32 = 0xF0000
 
 /// A new best score, for the page to store.
 @derive(std.Json)
@@ -36,8 +37,10 @@ pub struct Record { level: u64, score: f64, percent: i64 }
 
 /// Use any control on any screen. Returns what the page must do.
 pub fn press(mut g: bloody.round.Game, id: u32) -> u32 {
-    if id < PAUSE || id > FIX { return g.menu.press(id) }
     g.menu.fresh = false
+    if g.screen == 5 { return g.editor.press(mut g.chart, id) }
+    if id == bloody.details.KEEP { return DO_KEEP }
+    if id < PAUSE || id > FIX { return g.menu.press(id) }
     if id == FIX {
         let late = g.round.lateness()
         g.menu.correct(late)
@@ -79,7 +82,7 @@ pub fn finish(mut g: bloody.round.Game) -> Option<Record> {
     .Some(Record { level: level, score: score, percent: percent })
 }
 
-/// Draw what belongs over screen 1 (playing), 2 (paused) or 3 (results).
+/// Draw what belongs over screen 1 (playing), 2 (paused), 3 (results) or 4 (title and artist).
 pub fn show(mut p: bloody.draw.Pen, mut g: bloody.round.Game, screen: u32, dt: f32) {
     let v = g.view
     if screen < 3 {
@@ -93,6 +96,7 @@ pub fn show(mut p: bloody.draw.Pen, mut g: bloody.round.Game, screen: u32, dt: f
     if screen < 3 { display(mut p, mut g.menu, g.round, v, g.chart.length, g.rules.touch, screen == 1) }
     if screen == 2 { paused(mut p, mut g.menu, v) }
     if screen == 3 { results(mut p, mut g.menu, g.round, v, g.chart.length) }
+    if screen == 4 { bloody.details.show(mut p, mut g.menu, v) }
     g.menu.finish_frame(bloody.menu.Frame { x: 0.0, w: v.w, top: v.h * 0.02, end: v.h * 0.98 })
 }
 
@@ -166,7 +170,7 @@ priv fn display(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, r: bloody.round
 
 /// Open a box `tall` pixels high in the middle of the page. It scrolls if it
 /// can't fit. Returns the room inside, and where to start drawing.
-priv fn open(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.View, tall: f32) -> (bloody.menu.Frame, f32) {
+fn open(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.View, tall: f32) -> (bloody.menu.Frame, f32) {
     let w = std.f32.min(420.0, v.w * 0.92)
     let h = std.f32.min(tall, v.h * 0.96)
     let x = (v.w - w) / 2.0
@@ -181,7 +185,16 @@ priv fn open(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.Vie
     (bloody.menu.Frame { x: x + 28.0, w: w - 56.0, top: y, end: y + h }, y + 28.0 - m.scroll)
 }
 
-priv fn button(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, f: bloody.menu.Frame, y: f32, id: u32, text: str, main: bool) -> f32 {
+/// A named box to type in. The page puts a real text field over it.
+fn field(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, f: bloody.menu.Frame, y: f32, id: u32, name: str, text: str) -> f32 {
+    p.label(name, f.x, y + 12.0, 18.0, BONE, .Bold, .Left, f.w)
+    p.slab(f.x, y + 28.0, f.w, 44.0, 6.0, SLAB)
+    p.edge(f.x + 1.0, y + 29.0, f.w - 2.0, 42.0, 5.0, if m.focus == id { BILE } else { DIM }, 2.0, 0.0)
+    m.offer(f, bloody.menu.Control { id: id, role: "field", label: name.clone(), text: text.clone(), x: f.x, y: y + 28.0, w: f.w, h: 44.0 })
+    y + 82.0
+}
+
+fn button(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, f: bloody.menu.Frame, y: f32, id: u32, text: str, main: bool) -> f32 {
     let h = if main { 56.0 } else { 46.0 }
     let lit = m.hover == id
     p.slab(f.x, y, f.w, h, 6.0, if main { if lit { 0xEA3038 } else { BLOOD } } else if lit { 0x651C22 } else { RUST })

@@ -208,12 +208,14 @@ pub fn menu_letters(h: u64, widths: [f32]) {
 
 /// Use a control. Returns an action times 65536, plus the song it is about:
 /// 1 pick files, 2 play, 3 save the settings, 4 choose a song, 5 remove one,
-/// 6 pause, 7 resume, 8 quit to the menu, 9 rage.
+/// 6 pause, 7 resume, 8 quit to the menu, 9 rage, 10 change title and artist,
+/// 11 edit notes, 12 export, 13 listen or stop in the editor, 14 carve the notes
+/// afresh, 15 keep the title and artist.
 @export("bg_use")
 pub fn use_control(h: u64, id: u32) -> u32 { std.hot.with_box_mut(h) { mut g: bloody.round.Game => bloody.boxes.press(mut g, id) } }
 
 @export("bg_menu_turn")
-pub fn menu_turn(h: u64, id: u32, up: bool) -> u32 { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.turn(id, up) } }
+pub fn menu_turn(h: u64, id: u32, up: bool) -> u32 { std.hot.with_box_mut(h) { mut g: bloody.round.Game => if g.screen == 5 { g.editor.turn(g.chart, id, up) } else { g.menu.turn(id, up) } } }
 
 @export("bg_menu_slide")
 pub fn menu_slide(h: u64, id: u32, value: f32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.slide(id, value) } }
@@ -258,4 +260,191 @@ pub fn controls_rev(h: u64) -> u32 { std.hot.with_box(h) { g: bloody.round.Game 
 pub fn controls(h: u64, mut out: [u8]) -> u32 {
     let words: str = std.hot.with_box(h) { g: bloody.round.Game => g.menu.sheet() }
     write(words, mut out)
+}
+
+// ---------- title and artist ----------
+
+/// Open the box with JSON: {"name","artist"}.
+@export("bg_details")
+pub fn details(h: u64, text: [u8]) {
+    let words = std.text.from_utf8_lossy(text)
+    let given: Option<bloody.details.Details> = try std.json.decode<bloody.details.Details>(words)
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        if given is .Some(d) { g.menu.details = bloody.details.Details { name: d.name.clone(), artist: d.artist.clone() } }
+        g.menu.fresh = false
+    }
+}
+
+/// The player typed in a text field.
+@export("bg_field")
+pub fn field(h: u64, id: u32, text: [u8]) {
+    let words = std.text.from_utf8_lossy(text)
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        if id == bloody.details.NAME { g.menu.details.name = words.clone() } else if id == bloody.details.ARTIST { g.menu.details.artist = words.clone() }
+        g.menu.fresh = false
+    }
+}
+
+@export("bg_details_kept")
+pub fn details_kept(h: u64, mut out: [u8]) -> u32 {
+    let words: str = std.hot.with_box(h) { g: bloody.round.Game =>
+        std.json.encode(bloody.details.Details { name: bloody.details.tidy(g.menu.details.name), artist: bloody.details.tidy(g.menu.details.artist) })
+    }
+    write(words, mut out)
+}
+
+// ---------- the notes editor ----------
+
+@export("bg_edit_open")
+pub fn edit_open(h: u64) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        let level = g.menu.set.level
+        g.editor.open(level)
+    }
+}
+
+/// A key: 0 to 4 a fret, 5 on, 6 back, 7 a bar on, 8 a bar back, 9 start, 10 end,
+/// 11 longer, 12 shorter, 13 undo, 14 redo, 15 zoom in, 16 zoom out,
+/// 17 to 21 remove in one lane, 22 in all.
+@export("bg_edit_key")
+pub fn edit_key(h: u64, key: u32) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        let end = g.chart.length
+        match key {
+            0 | 1 | 2 | 3 | 4 => g.editor.place(mut g.chart, key.to_u64()),
+            5 | 6 => g.editor.step(g.chart, key == 5, false),
+            7 | 8 => g.editor.step(g.chart, key == 7, true),
+            9 => g.editor.go_to(g.chart, 0.0),
+            10 => g.editor.go_to(g.chart, end),
+            11 | 12 => g.editor.stretch(mut g.chart, key == 11),
+            13 | 14 => g.editor.go_back(mut g.chart, key == 13),
+            15 | 16 => g.editor.magnify(key == 15),
+            _ => g.editor.erase(mut g.chart, std.num.max(key, 17).to_u64() - 17),
+        }
+        g.menu.fresh = false
+    }
+}
+
+/// The neck: 0 down, 1 drag, 2 up, 3 the mouse passes over, 4 remove. `finger` if it is by touch.
+@export("bg_edit_touch")
+pub fn edit_touch(h: u64, kind: u32, x: f32, y: f32, finger: bool) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        let v = g.view
+        match kind {
+            0 => { let _ = g.editor.down(mut g.chart, v, x, y, finger) }
+            1 => g.editor.drag(mut g.chart, v, y),
+            2 => g.editor.up(mut g.chart, v, x, y),
+            3 => {
+                g.editor.point(x, y)
+                return
+            }
+            _ => g.editor.strike_out(mut g.chart, v, x, y),
+        }
+        g.menu.fresh = false
+    }
+}
+
+@export("bg_edit_scroll")
+pub fn edit_scroll(h: u64, by: f32) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        let to = g.editor.at - by / g.editor.zoom
+        g.editor.go_to(g.chart, to)
+        g.menu.fresh = false
+    }
+}
+
+@export("bg_edit_seek")
+pub fn edit_seek(h: u64, t: f32) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        g.editor.go_to(g.chart, t)
+        g.menu.fresh = false
+    }
+}
+
+@export("bg_edit_at")
+pub fn edit_at(h: u64) -> f32 { std.hot.with_box(h) { g: bloody.round.Game => g.editor.at } }
+
+@export("bg_edit_run")
+pub fn edit_run(h: u64, on: bool) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        g.editor.running = on
+        g.menu.fresh = false
+    }
+}
+
+/// Move on with the song. Returns how many notes went by.
+@export("bg_edit_follow")
+pub fn edit_follow(h: u64, t: f32) -> u32 { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.editor.follow(g.chart, t) } }
+
+/// The levels changed since the last call, one bit each.
+@export("bg_edit_touched")
+pub fn edit_touched(h: u64) -> u32 {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        let t = g.editor.touched
+        g.editor.touched = 0
+        t
+    }
+}
+
+/// The chart as `bg_load` takes it. Returns its size, and writes it if there is room.
+@export("bg_chart")
+pub fn chart(h: u64, mut out: [f32]) -> u32 {
+    let all: Vec<f32> = std.hot.with_box(h) { g: bloody.round.Game => bloody.chart.pack(g.chart) }
+    let n = all.len().to_u32()
+    give(all, mut out)
+    n
+}
+
+// ---------- export ----------
+
+@export("bg_crc")
+pub fn crc(bytes: [u8]) -> u32 { std.hash.crc32(bytes) }
+
+/// The zip around the audio, for JSON {"name","artist","audio","size","crc"}.
+/// Writes what goes before the audio, or after it. Returns the size either way.
+@export("bg_export")
+pub fn export_zip(h: u64, after: bool, facts: [u8], mut out: [u8]) -> u32 {
+    let words = std.text.from_utf8_lossy(facts)
+    let given: Option<bloody.export.Facts> = try std.json.decode<bloody.export.Facts>(words)
+    let bytes: Vec<u8> = std.hot.with_box(h) { g: bloody.round.Game =>
+        if given is .Some(f) {
+            let (head, tail) = bloody.export.zip(g.chart, f)
+            if after { std.bytes.Bytes.into_vec(move tail) } else { std.bytes.Bytes.into_vec(move head) }
+        } else { [] }
+    }
+    if bytes.len() <= out.len() { for i in 0..bytes.len() { out[i] = bytes[i] } }
+    bytes.len().to_u32()
+}
+
+/// The name for an exported song, for JSON {"name","artist"}.
+@export("bg_export_name")
+pub fn export_name(facts: [u8], mut out: [u8]) -> u32 {
+    let given: Option<bloody.details.Details> = try std.json.decode<bloody.details.Details>(std.text.from_utf8_lossy(facts))
+    if given is .Some(d) { write(bloody.export.title(d.name, d.artist), mut out) } else { 0 }
+}
+
+/// Read an exported song: a line of JSON, see `bloody.export.Found`, then the
+/// chart's numbers as `bg_load` takes them. Returns the size, and writes if
+/// there is room; 0 if it isn't one.
+@export("bg_import")
+pub fn import_zip(zip: [u8], mut out: [u8]) -> u32 {
+    let given = bloody.export.read(zip)
+    if given is .Some(pair) {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(std.json.encode(pair.0))
+        bytes.push_byte(10)
+        for v in pair.1 { bytes.push_u32_le(v.to_bits()) }
+        if bytes.len() <= out.len() { for i in 0..bytes.len() { out[i] = bytes.byte(i) } }
+        return bytes.len().to_u32()
+    }
+    0
+}
+
+/// Undo a zip's squeezing into `out`, which must be just the size. False if it is damaged.
+@export("bg_inflate")
+pub fn inflate(bytes: [u8], mut out: [u8]) -> bool {
+    let all = bloody.export.unpack(bytes, out.len())
+    if all.len() != out.len() { return false }
+    for i in 0..all.len() { out[i] = all[i] }
+    true
 }

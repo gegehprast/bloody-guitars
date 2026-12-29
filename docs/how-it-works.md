@@ -99,6 +99,18 @@ The menu is in `src/menu.blood`. It holds the settings and the setlist, lays out
 
 A canvas is only a picture, so on its own it wouldn't work with the Tab key or a screen reader, and couldn't open the file picker. To fix that, Blood also gives the page a list of its controls: what each one is, its label and where it is. `syncControls` in `web/host.js` keeps an invisible HTML button or slider over each. When you use one, JavaScript passes its number to `bg_use`, and Blood decides what happens. Sometimes it asks for something only the page can do, such as opening the file picker or starting the music.
 
+## Editing notes
+
+`src/editor.blood` draws a flat neck that scrolls through the song, and changes the chart directly. New notes snap to a grid cut from the song's beats, so they stay in time even if the band speeds up. A note placed next to an existing one takes its exact time, because notes only make a chord if their times are equal. A click always adds, even if notes are so close that their skulls overlap. Removing has its own inputs: the right mouse button, the eraser, or Delete. Each change keeps the notes from before it, for undo.
+
+The page saves a changed chart with its song, and the song is no longer analysed when you choose it. "Start over" throws the chart away and analyses the song again. A changed level loses its best score, since that was made on other notes.
+
+## Exporting and importing
+
+`src/export.blood` writes a song as a zip with two files: the audio, and `song.json` with the title, artist, beats and the notes of all four levels. The format belongs to this game, and other games can't read it. Reading it back gives exactly the same notes.
+
+A zip can come from anyone, so nothing in it is trusted. The game checks that every part lies inside the file and that the notes make sense before it uses them. You can unpack a zip, edit `song.json` and pack it again.
+
 ## The built-in song
 
 "Coffin Polish" isn't a recording. `src/band.blood` creates it when the page loads: guitars from saw waves pushed through distortion, drums from falling tones and bursts of noise. The game then analyses it like any other song.
@@ -125,7 +137,7 @@ On each frame while you play, the page calls `bg_tick`, `bg_events` and `bg_fram
 
 ## What is saved
 
-Everything stays in the browser. Added songs go in IndexedDB. Settings and best scores go in local storage. Blood writes the settings as JSON and reads them back. Charts aren't saved: they are made again each time a song is chosen. Autoplay and failed rounds don't count as best scores.
+Everything stays in the browser. Added songs go in IndexedDB. Settings and best scores go in local storage. Blood writes the settings as JSON and reads them back. Charts aren't saved unless you changed them: they are made again each time a song is chosen. Autoplay and failed rounds don't count as best scores.
 
 ## Changing the game
 

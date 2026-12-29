@@ -798,6 +798,10 @@ priv fn fans(mut p: Pen, mut g: bloody.round.Game, clock: f32) {
 /// Record one picture of the game. `clock` drives idle motion, `dt` is the time since the last frame.
 pub fn frame(mut p: Pen, mut g: bloody.round.Game, screen: u32, clock: f32, dt: f32, resuming: bool) {
     let v = g.view
+    if screen == 5 {
+        bloody.editor.show(mut p, mut g.menu, mut g.editor, g.chart, v, dt)
+        return
+    }
     spill(mut g, dt)
     // A paused game holds its pose.
     let pose = dance(mut g, clock, if screen == 2 { 0.0 } else { dt })
@@ -806,6 +810,10 @@ pub fn frame(mut p: Pen, mut g: bloody.round.Game, screen: u32, clock: f32, dt: 
     if !(v.menu && v.narrow) { fans(mut p, mut g, clock) }
     if v.menu {
         g.menu.show(mut p, v, g.chart, dt)
+        return
+    }
+    if screen == 4 {
+        bloody.boxes.show(mut p, mut g, screen, dt)
         return
     }
     if g.live {

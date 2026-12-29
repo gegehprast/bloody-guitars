@@ -95,6 +95,7 @@ pub struct Game {
     live: bool
     round: Round
     menu: bloody.menu.Menu
+    editor: bloody.editor.Editor
     sparks: Vec<Spark>
     beat: u64
     // How the band feels, eased from frame to frame: see `bloody.draw.dance`.
@@ -106,7 +107,7 @@ pub struct Game {
 }
 
 pub fn Game.new() -> Game {
-    Game { rules: Rules {}, chart: bloody.chart.empty(), view: bloody.draw.view(0, 1.0, 1.0), screen: 0, live: false, round: blank(), menu: bloody.menu.Menu.new(), sparks: [], beat: 0, energy: 0.5, raise: 0.0, hands: 0.0, seed: 7, events: 0 }
+    Game { rules: Rules {}, chart: bloody.chart.empty(), view: bloody.draw.view(0, 1.0, 1.0), screen: 0, live: false, round: blank(), menu: bloody.menu.Menu.new(), editor: bloody.editor.Editor.new(), sparks: [], beat: 0, energy: 0.5, raise: 0.0, hands: 0.0, seed: 7, events: 0 }
 }
 
 priv fn blank() -> Round {

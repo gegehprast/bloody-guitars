@@ -1,0 +1,615 @@
+namespace bloody.editor
+
+// The notes editor: a flat neck that scrolls through the song. It changes the
+// chart in place and keeps earlier versions to undo to. Times are song seconds.
+
+const INK: u32 = 0x170507
+const SLAB: u32 = 0x25090C
+const RUST: u32 = 0x4A151A
+const LIT: u32 = 0x651C22
+const BONE: u32 = 0xF3E3C6
+const DIM: u32 = 0xCDA893
+const BLOOD: u32 = 0xD3222A
+const BILE: u32 = 0xF2C230
+
+const DONE: u32 = 80
+const RUN: u32 = 81
+const UNDO: u32 = 82
+const REDO: u32 = 83
+const AFRESH: u32 = 84
+const ERASER: u32 = 85
+const OUT: u32 = 86
+const IN: u32 = 87
+const SEEK: u32 = 88
+const HEAD: u32 = 89
+const LEVEL: u32 = 90
+const SNAP: u32 = 94
+
+// More for the page to do: see `bloody.menu.Menu.press`.
+const DO_DONE: u32 = 0x80000
+const DO_RUN: u32 = 0xD0000
+const DO_AFRESH: u32 = 0xE0000
+
+/// Notes closer than this in one lane count as the same note.
+const SAME: f32 = 0.045
+/// The shortest hold.
+const SHORT: f32 = 0.12
+
+/// How many parts each snap setting cuts a beat into.
+pub fn parts(snap: u64) -> f32 {
+    let all: Vec<f32> = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0]
+    all[std.num.min(snap, 5)]
+}
+
+pub struct Past { level: u64, notes: Vec<bloody.chart.Note> }
+
+pub struct Editor {
+    level: u64 = 1
+    snap: u64 = 1
+    at: f32 = 0.0
+    zoom: f32 = 190.0
+    running: bool = false
+    undo: Vec<Past>
+    redo: Vec<Past>
+    // Which levels were changed since the page last asked, one bit each.
+    touched: u32 = 0
+    // The second press of "Start over" does it.
+    armed: bool = false
+    // A press removes notes instead of adding them.
+    erasing: bool = false
+    // Where the mouse is, or off the screen.
+    over_x: f32 = -1.0
+    over_y: f32 = -1.0
+    // A press on the neck that has not ended: the note it is about, and
+    // whether that note was there before.
+    grip: Option<(u64, f32)> = .None
+    fresh_note: bool = false
+    stretched: bool = false
+    from_y: f32 = 0.0
+    say: str
+}
+
+pub fn Editor.new() -> Editor { Editor { undo: [], redo: [], say: "" } }
+
+/// Begin on a song, or on another one.
+pub fn Editor.open(mut e: Editor, level: u64) {
+    e.level = level
+    e.at = 0.0
+    e.running = false
+    e.armed = false
+    e.erasing = false
+    e.over_x = -1.0
+    e.grip = .None
+    e.undo.clear()
+    e.redo.clear()
+    e.say = ""
+}
+
+// ---------- the grid ----------
+
+/// The place of `t` counted in beats, carried on evenly past both ends.
+pub fn beat_at(beats: [f32], t: f32) -> f32 {
+    let n = beats.len()
+    if n < 2 { return t * 2.0 }
+    let i: u64 = 0
+    while i + 2 < n && beats[i + 1] <= t { i += 1 }
+    i.to_f32() + (t - beats[i]) / (beats[i + 1] - beats[i])
+}
+
+/// The time of beat `b`, which may lie between two.
+pub fn time_of(beats: [f32], b: f32) -> f32 {
+    let n = beats.len()
+    if n < 2 { return b / 2.0 }
+    let i = std.num.min(std.f32.max(b, 0.0).to_u64(), n - 2)
+    beats[i] + (b - i.to_f32()) * (beats[i + 1] - beats[i])
+}
+
+/// The grid line nearest to `t`.
+pub fn nearest(beats: [f32], t: f32, parts: f32) -> f32 { time_of(beats, (beat_at(beats, t) * parts).round() / parts) }
+
+/// The next grid line after `t`, or before it.
+pub fn along(beats: [f32], t: f32, parts: f32, on: bool) -> f32 {
+    let g = beat_at(beats, t) * parts
+    time_of(beats, (if on { (g + 0.02).floor() + 1.0 } else { (g - 0.02).ceil() - 1.0 }) / parts)
+}
+
+// ---------- changing notes ----------
+
+/// The note in `lane` at `t`, give or take `reach`.
+pub fn find(notes: [bloody.chart.Note], lane: u64, t: f32, reach: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least = reach
+    for i in 0..notes.len() {
+        if notes[i].lane == lane && (notes[i].t - t).abs() <= least {
+            least = (notes[i].t - t).abs()
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+priv fn copy(notes: [bloody.chart.Note]) -> Vec<bloody.chart.Note> {
+    let out: Vec<bloody.chart.Note> = []
+    for n in notes { out.push(n) }
+    out
+}
+
+/// Remember the notes as they are before a change.
+priv fn Editor.keep(mut e: Editor, c: bloody.chart.Chart) {
+    e.undo.push(Past { level: e.level, notes: copy(c.levels[e.level]) })
+    if e.undo.len() > 200 { let _ = try e.undo.remove(0) }
+    e.redo.clear()
+    e.armed = false
+}
+
+/// Put the notes back in order, and the phrases that earn rage back on them.
+priv fn Editor.settle(mut e: Editor, mut c: bloody.chart.Chart) {
+    let length = c.length
+    let step = bloody.chart.beat_length(c)
+    c.levels[e.level].sort_by { a, b => if a.t < b.t { .Less } else if a.t > b.t { .Greater } else if a.lane < b.lane { .Less } else if a.lane > b.lane { .Greater } else { .Equal } }
+    bloody.chart.mark_phrases(mut c.levels[e.level], step, length)
+    e.touched = e.touched | (1u32 << e.level.to_u32())
+}
+
+/// Add a note at `t`, joining a chord that is already there. Gives its time.
+pub fn Editor.add(mut e: Editor, mut c: bloody.chart.Chart, lane: u64, t: f32) -> f32 {
+    let at = std.f32.clamp(t, 0.0, std.f32.max(0.0, c.length - 0.05))
+    let near = 0.03f32
+    for n in c.levels[e.level] {
+        if (n.t - t).abs() < near {
+            near = (n.t - t).abs()
+            at = n.t
+        }
+    }
+    e.keep(c)
+    // A hold that is still ringing in this lane stops for the new note.
+    for n in mut c.levels[e.level] {
+        if n.lane == lane && n.t < at && n.t + n.dur > at - SHORT { n.dur = lasting(at - n.t - SHORT) }
+    }
+    c.levels[e.level].push(bloody.chart.Note { t: at, lane: lane, dur: 0.0, phrase: -1 })
+    e.settle(mut c)
+    at
+}
+
+pub fn Editor.remove(mut e: Editor, mut c: bloody.chart.Chart, i: u64) {
+    e.keep(c)
+    let _ = try c.levels[e.level].remove(i)
+    e.settle(mut c)
+}
+
+/// How close to a grid line a note must be to count as on it. Fine grids need
+/// less, or neighbouring notes would run together.
+fn Editor.reach(e: Editor, beats: [f32], t: f32) -> f32 {
+    let cut = parts(e.snap)
+    let b = beat_at(beats, t)
+    std.f32.min(SAME, (time_of(beats, b + 1.0 / cut) - time_of(beats, b)) * 0.45)
+}
+
+/// Add a note at the cursor in `lane`, unless there is one. Adding never
+/// removes: that is `Editor.erase`.
+pub fn Editor.place(mut e: Editor, mut c: bloody.chart.Chart, lane: u64) {
+    let t = nearest(c.beats, e.at, parts(e.snap))
+    let near = e.reach(c.beats, t)
+    let there = find(c.levels[e.level], lane, t, near).is_some() || (!e.running && find(c.levels[e.level], lane, e.at, near).is_some())
+    if !there {
+        let made = e.add(mut c, lane, t)
+        if !e.running { e.at = made }
+    }
+    e.tell(c)
+}
+
+/// Take away the note at the cursor in `lane`, or in every lane from 5 on.
+pub fn Editor.erase(mut e: Editor, mut c: bloody.chart.Chart, lane: u64) {
+    let near = e.reach(c.beats, e.at)
+    let gone = false
+    for l in 0..5 {
+        if lane != l && lane < 5 { continue }
+        if find(c.levels[e.level], l, e.at, near) is .Some(i) {
+            // One undo brings back a whole chord.
+            if !gone { e.keep(c) }
+            gone = true
+            let _ = try c.levels[e.level].remove(i)
+        }
+    }
+    if gone { e.settle(mut c) }
+    e.tell(c)
+}
+
+/// Holds shorter than this are plain notes.
+priv fn lasting(dur: f32) -> f32 { if dur < SHORT { 0.0 } else { dur } }
+
+/// Make note `i` last until `end`, as far as the next note in its lane allows.
+priv fn Editor.last_until(mut e: Editor, mut c: bloody.chart.Chart, i: u64, end: f32) {
+    let n = c.levels[e.level][i]
+    let limit = c.length
+    for o in c.levels[e.level] { if o.lane == n.lane && o.t > n.t { limit = std.f32.min(limit, o.t - SHORT) } }
+    c.levels[e.level][i].dur = lasting(std.f32.min(end, limit) - n.t)
+    e.touched = e.touched | (1u32 << e.level.to_u32())
+}
+
+/// Make the notes at the cursor one grid step longer or shorter.
+pub fn Editor.stretch(mut e: Editor, mut c: bloody.chart.Chart, longer: bool) {
+    let any = false
+    for n in c.levels[e.level] { if (n.t - e.at).abs() <= SAME { any = true } }
+    if !any { return }
+    e.keep(c)
+    for i in 0..c.levels[e.level].len() {
+        let n = c.levels[e.level][i]
+        if (n.t - e.at).abs() <= SAME {
+            let end = along(c.beats, n.t + n.dur, parts(e.snap), longer)
+            e.last_until(mut c, i, end)
+        }
+    }
+    e.tell(c)
+}
+
+/// Swap in the notes from before the last change, or from after it.
+pub fn Editor.go_back(mut e: Editor, mut c: bloody.chart.Chart, back: bool) {
+    let some = if back { e.undo.len() } else { e.redo.len() }
+    if some == 0 { return }
+    let past: Option<Past> = if back { try e.undo.pop() } else { try e.redo.pop() }.ok()
+    if past is .Some(p) {
+        let now = Past { level: p.level, notes: copy(c.levels[p.level]) }
+        c.levels[p.level] = copy(p.notes)
+        e.level = p.level
+        e.touched = e.touched | (1u32 << p.level.to_u32())
+        if back { e.redo.push(now) } else { e.undo.push(now) }
+    }
+    e.armed = false
+    e.tell(c)
+}
+
+// ---------- moving about ----------
+
+pub fn Editor.go_to(mut e: Editor, c: bloody.chart.Chart, t: f32) { e.at = std.f32.clamp(t, 0.0, c.length) }
+
+/// Keyboard steps: a grid line, or a bar of four beats.
+pub fn Editor.step(mut e: Editor, c: bloody.chart.Chart, on: bool, bar: bool) {
+    let t = if bar { time_of(c.beats, (beat_at(c.beats, e.at)).round() + (if on { 4.0 } else { -4.0 })) } else { along(c.beats, e.at, parts(e.snap), on) }
+    // Stop at a note that is off the grid, so it can be reached.
+    let goal = t
+    if !bar { for n in c.levels[e.level] { if on && n.t > e.at + SAME && n.t < goal { goal = n.t } else if !on && n.t < e.at - SAME && n.t > goal { goal = n.t } } }
+    e.go_to(c, goal)
+    e.tell(c)
+}
+
+/// Put what is at the cursor into words, for a screen reader.
+priv fn Editor.tell(mut e: Editor, c: bloody.chart.Chart) {
+    if e.running { return }
+    let names: Vec<str> = ["green", "red", "yellow", "blue", "orange"]
+    let here = ""
+    for n in c.levels[e.level] {
+        if (n.t - e.at).abs() <= SAME {
+            if !here.is_empty() { here.push(", ") }
+            here.push(names[n.lane])
+            if n.dur > 0.0 { here.push(" hold") }
+        }
+    }
+    e.say = "${place(c, e.at)}: ${if here.is_empty() { "no notes" } else { here }}"
+}
+
+/// "Bar 3, beat 2.5".
+pub fn place(c: bloody.chart.Chart, t: f32) -> str {
+    let b = (beat_at(c.beats, t) * 100.0).round().to_i64()
+    if b < 0 { return "Before the first beat" }
+    let beat = b % 400 + 100
+    let part = beat % 100
+    let tail = if part == 0 { "" } else if part % 10 == 0 { ".${part / 10}" } else { ".${part / 10}${part % 10}" }
+    "Bar ${b / 400 + 1}, beat ${beat / 100}$tail"
+}
+
+/// Move on with the song. Returns how many notes went by, to be heard.
+pub fn Editor.follow(mut e: Editor, c: bloody.chart.Chart, t: f32) -> u32 {
+    let passed: u32 = 0
+    for n in c.levels[e.level] { if n.t > e.at && n.t <= t { passed += 1 } }
+    e.go_to(c, t)
+    passed
+}
+
+// ---------- the mouse and fingers ----------
+
+/// Where the parts of the screen are.
+@derive(Copy)
+pub struct Place { side: bool, x: f32, w: f32, panel: f32, wide: f32, line: f32, foot: f32 }
+
+pub fn layout(v: bloody.draw.View) -> Place {
+    if v.w > 640.0 {
+        let wide = std.f32.min(330.0, v.w * 0.42)
+        let w = std.f32.min(v.w - wide - 96.0, 460.0)
+        return Place { side: true, x: wide + 20.0 + (v.w - wide - 20.0 - w) / 2.0, w: w, panel: 16.0, wide: wide, line: v.h * 0.72, foot: v.h }
+    }
+    let w = std.f32.min(v.w - 76.0, 460.0)
+    Place { side: false, x: (v.w - w) / 2.0 + 14.0, w: w, panel: 10.0, wide: v.w - 20.0, line: v.h * 0.74, foot: v.h - 56.0 }
+}
+
+priv fn Editor.y(e: Editor, l: Place, t: f32) -> f32 { l.line - (t - e.at) * e.zoom }
+priv fn Editor.t(e: Editor, l: Place, y: f32) -> f32 { e.at + (l.line - y) / e.zoom }
+
+priv fn lane_under(l: Place, x: f32) -> u64 { std.f32.clamp((x - l.x) / l.w * 5.0, 0.0, 4.0).to_u64() }
+
+/// The note that a press at `t` takes hold of: one on the same grid line, or
+/// right under the pointer. Any other place is free for a new note, even if a
+/// skull is drawn over it.
+priv fn Editor.under(e: Editor, c: bloody.chart.Chart, lane: u64, t: f32) -> Option<u64> {
+    let line = nearest(c.beats, t, parts(e.snap))
+    let on = find(c.levels[e.level], lane, line, e.reach(c.beats, line))
+    if on.is_some() { return on }
+    find(c.levels[e.level], lane, t, 5.0 / e.zoom)
+}
+
+/// Press on the neck. False if it missed the neck. A mouse adds a note at once;
+/// a finger may be about to scroll, so its note waits for `up`.
+pub fn Editor.down(mut e: Editor, mut c: bloody.chart.Chart, v: bloody.draw.View, x: f32, y: f32, finger: bool) -> bool {
+    let l = layout(v)
+    e.grip = .None
+    e.stretched = false
+    e.fresh_note = false
+    e.from_y = y
+    if x < l.x || x >= l.x + l.w || e.running { return false }
+    if e.erasing { return true }
+    let lane = lane_under(l, x)
+    let t = e.t(l, y)
+    if e.under(c, lane, t) is .Some(i) { e.grip = .Some((lane, c.levels[e.level][i].t)) }
+    else if !finger {
+        let made = e.add(mut c, lane, nearest(c.beats, t, parts(e.snap)))
+        e.grip = .Some((lane, made))
+        e.fresh_note = true
+    }
+    true
+}
+
+/// Drag: pull the note into a hold, or scroll.
+pub fn Editor.drag(mut e: Editor, mut c: bloody.chart.Chart, v: bloody.draw.View, y: f32) {
+    if !e.stretched && (y - e.from_y).abs() < 9.0 { return }
+    let l = layout(v)
+    if e.grip is .Some(g) {
+        if !e.stretched && !e.fresh_note { e.keep(c) }
+        e.stretched = true
+        let end = nearest(c.beats, e.t(l, y), parts(e.snap))
+        if find(c.levels[e.level], g.0, g.1, 0.001) is .Some(i) { e.last_until(mut c, i, end) }
+        return
+    }
+    e.stretched = true
+    let to = e.at + (y - e.from_y) / e.zoom
+    e.go_to(c, to)
+    e.from_y = y
+}
+
+/// Let go. A finger that didn't scroll adds its note now, and with the eraser
+/// on, a plain press removes one.
+pub fn Editor.up(mut e: Editor, mut c: bloody.chart.Chart, v: bloody.draw.View, x: f32, y: f32) {
+    let l = layout(v)
+    if !e.stretched && !e.fresh_note && x >= l.x && x < l.x + l.w {
+        if e.erasing { e.strike_out(mut c, v, x, y) }
+        else if e.grip.is_none() { e.add(mut c, lane_under(l, x), nearest(c.beats, e.t(l, y), parts(e.snap))) }
+    }
+    e.grip = .None
+    e.fresh_note = false
+    e.stretched = false
+}
+
+/// The note to remove for a press at `x`, `y`: the nearest skull, or the hold there.
+priv fn Editor.target(e: Editor, c: bloody.chart.Chart, l: Place, x: f32, y: f32) -> Option<u64> {
+    if x < l.x || x >= l.x + l.w { return .None }
+    let lane = lane_under(l, x)
+    let t = e.t(l, y)
+    let there = find(c.levels[e.level], lane, t, 24.0 / e.zoom)
+    if there.is_some() { return there }
+    for i in 0..c.levels[e.level].len() {
+        let n = c.levels[e.level][i]
+        if n.lane == lane && t > n.t && t < n.t + n.dur { return .Some(i) }
+    }
+    .None
+}
+
+/// Remove the note under the pointer: the right button, or the eraser.
+pub fn Editor.strike_out(mut e: Editor, mut c: bloody.chart.Chart, v: bloody.draw.View, x: f32, y: f32) {
+    if e.running { return }
+    if e.target(c, layout(v), x, y) is .Some(i) { e.remove(mut c, i) }
+}
+
+/// The mouse is over the neck, so show what a click would do.
+pub fn Editor.point(mut e: Editor, x: f32, y: f32) {
+    e.over_x = x
+    e.over_y = y
+}
+
+/// Zoom in until the grid lines are far enough apart to click between.
+priv fn Editor.open_up(mut e: Editor, c: bloody.chart.Chart) { e.zoom = std.f32.max(e.zoom, std.f32.min(900.0, 20.0 * parts(e.snap) / bloody.chart.beat_length(c))) }
+
+pub fn Editor.magnify(mut e: Editor, more: bool) { e.zoom = std.f32.clamp(e.zoom * (if more { 1.25 } else { 0.8 }), 60.0, 900.0) }
+
+/// Use one of the editor's controls. Returns what the page must do.
+pub fn Editor.press(mut e: Editor, mut c: bloody.chart.Chart, id: u32) -> u32 {
+    let was = e.armed
+    e.armed = false
+    if id == DONE { return DO_DONE }
+    if id == RUN { return DO_RUN }
+    if id == UNDO || id == REDO { e.go_back(mut c, id == UNDO) }
+    else if id == OUT || id == IN { e.magnify(id == IN) }
+    else if id >= LEVEL && id < SNAP { e.level = (id - LEVEL).to_u64() }
+    else if id >= SNAP && id < SNAP + 6 {
+        e.snap = (id - SNAP).to_u64()
+        e.open_up(c)
+    }
+    else if id == ERASER { e.erasing = !e.erasing }
+    else if id == AFRESH {
+        if was { return DO_AFRESH }
+        e.armed = true
+        e.say = "This brings back the notes carved from the music, on all four levels. Press again to do it."
+    }
+    0
+}
+
+/// An arrow key on a choice. Returns the control to focus.
+pub fn Editor.turn(mut e: Editor, c: bloody.chart.Chart, id: u32, up: bool) -> u32 {
+    let (base, count) = if id >= SNAP { (SNAP, 6u32) } else { (LEVEL, 4u32) }
+    let next = base + (id - base + (if up { 1 } else { count - 1 })) % count
+    if id >= SNAP {
+        e.snap = (next - SNAP).to_u64()
+        e.open_up(c)
+    } else { e.level = (next - LEVEL).to_u64() }
+    next
+}
+
+// ---------- drawing ----------
+
+priv fn tool(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, f: bloody.menu.Frame, x: f32, y: f32, w: f32, id: u32, text: str, name: str, look: Look) {
+    let h: f32 = 44.0
+    let (on, off, role) = match look { .Plain => (false, false, "button"), .Main => (false, false, "button"), .Off => (false, true, "button"), .Chosen => (true, false, "radio"), .Choice => (false, false, "radio"), .Down => (true, false, "checkbox"), .Up => (false, false, "checkbox") }
+    let lit = m.hover == id && !off
+    let back = if on { BONE } else if look == .Main { if lit { 0xEA3038 } else { BLOOD } } else if lit { LIT } else if off { SLAB } else { RUST }
+    p.slab(x, y, w, h, 6.0, back)
+    p.label(text, x + w / 2.0, y + h / 2.0, 17.0, if on { INK } else if off { 0x8A5A48 } else if look == .Main { 0xFFFFFF } else { BONE }, .Bold, .Centre, w - 6.0)
+    m.offer(f, bloody.menu.Control { id: id, role: role, label: name.clone(), on: on, off: off, x: x, y: y, w: w, h: h })
+    m.ring(mut p, id, x, y, w, h)
+}
+
+@derive(Copy, Eq)
+priv enum Look { Plain, Main, Off, Chosen, Choice, Up, Down }
+
+priv fn clock(t: f32) -> str {
+    let s = t.to_u64()
+    "${s / 60}:${s % 60 / 10}${s % 10}"
+}
+
+pub fn show(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, mut e: Editor, c: bloody.chart.Chart, v: bloody.draw.View, dt: f32) {
+    m.begin(dt)
+    let l = layout(v)
+    let f = bloody.menu.Frame { x: 0.0, w: v.w, top: 0.0, end: v.h }
+    p.rect(0.0, 0.0, v.w, v.h, 0x3A0D10)
+    neck(mut p, e, c, v, l)
+
+    // The tools.
+    let x = l.panel
+    let w = l.wide
+    let y: f32 = 12.0
+    if l.side { p.rect(0.0, 0.0, l.panel + l.wide + 16.0, v.h, INK) } else {
+        p.rect(0.0, 0.0, v.w, 216.0, INK)
+        p.rect(0.0, l.foot, v.w, v.h - l.foot, INK)
+    }
+    let song = if m.list.at < m.list.songs.len() { m.list.songs[m.list.at].name.clone() } else { "" }
+    if v.h > 520.0 && l.side {
+        p.label("Edit notes", x, y + 20.0, 36.0, BONE, .Gothic, .Left, w)
+        y += 46.0
+        p.label(song, x, y + 10.0, 18.0, DIM, .Regular, .Left, w)
+        y += 32.0
+    }
+    m.offer(f, bloody.menu.Control { id: HEAD, role: "heading", label: "Edit notes: $song", x: x, y: 0.0, w: w, h: 12.0 })
+    let q = (w - 12.0) / 4.0
+    tool(mut p, mut m, f, x, y, q, DONE, "Done", "Done", .Plain)
+    tool(mut p, mut m, f, x + q + 4.0, y, q, RUN, if e.running { "Stop" } else { "Listen" }, if e.running { "Stop" } else { "Listen from here" }, .Main)
+    tool(mut p, mut m, f, x + (q + 4.0) * 2.0, y, q, UNDO, "Undo", "Undo", if e.undo.is_empty() { .Off } else { .Plain })
+    tool(mut p, mut m, f, x + (q + 4.0) * 3.0, y, q, REDO, "Redo", "Redo", if e.redo.is_empty() { .Off } else { .Plain })
+    y += 52.0
+    let names: Vec<str> = ["Easy", "Medium", "Hard", "Expert"]
+    for i in 0..4 { tool(mut p, mut m, f, x + (q + 4.0) * i.to_f32(), y, q, LEVEL + i.to_u32(), names[i], "Difficulty: ${names[i]}, ${c.levels[i].len()} notes", if e.level == i { .Chosen } else { .Choice }) }
+    y += 52.0
+    let grid: Vec<str> = ["1", "1/2", "1/3", "1/4", "1/6", "1/8"]
+    let s = (w - 20.0) / 6.0
+    for i in 0..6 { tool(mut p, mut m, f, x + (s + 4.0) * i.to_f32(), y, s, SNAP + i.to_u32(), grid[i], "Grid: ${grid[i]} of a beat", if e.snap == i { .Chosen } else { .Choice }) }
+    y += 52.0
+    let small: f32 = 44.0
+    tool(mut p, mut m, f, x, y, small, OUT, "−", "Zoom out", .Plain)
+    tool(mut p, mut m, f, x + small + 4.0, y, small, IN, "+", "Zoom in", .Plain)
+    tool(mut p, mut m, f, x + small * 2.0 + 8.0, y, q, ERASER, "Erase", "Eraser: a press removes a note", if e.erasing { .Down } else { .Up })
+    let rest = x + small * 2.0 + q + 12.0
+    tool(mut p, mut m, f, rest, y, x + w - rest, AFRESH, if e.armed { "Really?" } else { "Start over" }, if e.armed { "Press again to start over" } else { "Start over with the notes carved from the music" }, if e.armed { .Main } else { .Plain })
+    y += 58.0
+    if l.side {
+        p.label("${place(c, e.at)}", x, y + 12.0, 18.0, BONE, .Bold, .Left, w - 60.0)
+        p.label("${c.levels[e.level].len()} notes", x + w, y + 12.0, 18.0, DIM, .Regular, .Right, 0.0)
+        y += 34.0
+        let tips: Vec<str> = ["Click to add a note, and drag up to make it a hold.", "Right-click a note to remove it, or use Erase.", "The fractions set how finely notes snap to the beat.", "Keys 1 to 5, or your fret keys, add a note at the yellow line, also while listening. With Shift they remove it. Delete clears the line.", "Arrows and Page keys move, [ and ] change a hold, Space listens, Ctrl+Z undoes.", "Changes are saved as you go. A changed level loses its best score."]
+        for tip in tips {
+            let lines = m.wrap(tip, 17.0, w)
+            if y + lines.len().to_f32() * 22.0 > v.h - 8.0 { break }
+            for line in lines {
+                p.label(line, x, y + 11.0, 17.0, DIM, .Regular, .Left, 0.0)
+                y += 22.0
+            }
+            y += 7.0
+        }
+    }
+    bar(mut p, mut m, f, e, c, v, l)
+    m.say = e.say.clone()
+    m.finish_frame(f)
+}
+
+/// The whole song at a glance, to jump about in: down the side, or along the foot.
+priv fn bar(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, f: bloody.menu.Frame, e: Editor, c: bloody.chart.Chart, v: bloody.draw.View, l: Place) {
+    let x = if l.side { l.panel + l.wide + 32.0 } else { 14.0 }
+    let w = v.w - x - 14.0
+    let y = v.h - 44.0
+    p.slab(x, y, w, 32.0, 6.0, INK)
+    // How busy each stretch is.
+    let count = std.f32.max(8.0, w / 5.0).to_u64()
+    let busy: Vec<f32> = Vec.filled(count, 0.0)
+    let most: f32 = 1.0
+    for n in c.levels[e.level] {
+        let i = std.num.min((n.t / c.length * count.to_f32()).to_u64(), count - 1)
+        busy[i] += 1.0
+        most = std.f32.max(most, busy[i])
+    }
+    for i in 0..count { if busy[i] > 0.0 { p.rect(x + w * i.to_f32() / count.to_f32(), y + 30.0 - busy[i] / most * 26.0, w / count.to_f32() - 1.0, busy[i] / most * 26.0, BLOOD) } }
+    p.rect(x + w * e.at / c.length - 1.5, y - 3.0, 3.0, 38.0, BILE)
+    m.offer(f, bloody.menu.Control { id: SEEK, role: "slider", label: "Position in the song, ${clock(e.at)} of ${clock(c.length)}", value: e.at, low: 0.0, high: c.length, step: 0.01, x: x, y: y, w: w, h: 32.0 })
+    m.ring(mut p, SEEK, x, y, w, 32.0)
+}
+
+priv fn neck(mut p: bloody.draw.Pen, e: Editor, c: bloody.chart.Chart, v: bloody.draw.View, l: Place) {
+    let lane = l.w / 5.0
+    p.rect(l.x - 4.0, 0.0, l.w + 8.0, v.h, BONE)
+    p.rect(l.x, 0.0, l.w, v.h, 0x3B1712)
+    // What lies outside the song is out of reach.
+    let start = e.y(l, 0.0)
+    let end = e.y(l, c.length)
+    if start < v.h { p.rect(l.x, start, l.w, v.h - start, INK) }
+    if end > 0.0 { p.rect(l.x, 0.0, l.w, end, INK) }
+    // Grid lines, thinned out when they would crowd.
+    let cut = parts(e.snap)
+    let low = std.f32.max(0.0, (beat_at(c.beats, std.f32.max(0.0, e.t(l, v.h))) * cut).ceil())
+    let high = (beat_at(c.beats, std.f32.min(c.length, e.t(l, 0.0))) * cut).floor()
+    let lines = if high >= low { (high - low).to_u64() + 1 } else { 0 }
+    for i in 0..std.num.min(lines, 2000) {
+        let g = low + i.to_f32()
+        let whole = g.to_u64()
+        let per = cut.to_u64()
+        let y = e.y(l, time_of(c.beats, g / cut))
+        if whole % (per * 4) == 0 {
+            p.rect(l.x, y - 1.5, l.w, 3.0, 0xE0C39C)
+            p.label("${whole / (per * 4) + 1}", l.x - 12.0, y, 17.0, BONE, .Bold, .Right, 0.0)
+        } else if whole % per == 0 { p.rect(l.x, y - 0.75, l.w, 1.5, 0x9A6A54) }
+        else if e.zoom * 0.4 / cut > 6.0 { p.rect(l.x, y - 0.5, l.w, 1.0, 0x5E3026) }
+    }
+    for i in 0..5 { p.rect(l.x + lane * (i.to_f32() + 0.5) - 1.0, 0.0, 2.0, v.h, 0x7E5546) }
+    p.rect(l.x - 14.0, l.line - 1.5, l.w + 28.0, 3.0, BILE)
+    let r = std.f32.min(lane * 0.4, 25.0)
+    for n in c.levels[e.level] {
+        let y = e.y(l, n.t)
+        if y < -r * 2.0 { break }
+        let x = l.x + lane * (n.lane.to_f32() + 0.5)
+        let color = if n.phrase >= 0 { BONE } else { bloody.draw.lane_color(n.lane) }
+        if n.dur > 0.0 && y - n.dur * e.zoom < v.h + r { p.slab(x - lane * 0.12, y - n.dur * e.zoom, lane * 0.24, n.dur * e.zoom, 4.0, color) }
+        if y > v.h + r * 2.0 { continue }
+        if n.phrase >= 0 { p.disc(x, y, r * 1.12, bloody.draw.lane_color(n.lane)) }
+        p.stamp(if n.phrase >= 0 { 5 } else { n.lane }, x - r * 1.25, y - r * 1.25, r * 2.5)
+    }
+    // What a click here would do: a pale new note, or a ring around the old one.
+    let (mx, my) = (e.over_x, e.over_y)
+    if e.running || e.grip.is_some() || mx < l.x || mx >= l.x + l.w || my < 0.0 { return }
+    let on = lane_under(l, mx)
+    let x = l.x + lane * (on.to_f32() + 0.5)
+    let hit = if e.erasing { e.target(c, l, mx, my) } else { e.under(c, on, e.t(l, my)) }
+    if hit is .Some(i) {
+        p.path()
+        p.oval(x, e.y(l, c.levels[e.level][i].t), r * 1.25, r * 1.25, 0.0)
+        p.line(if e.erasing { 0xFF4A4A } else { 0xFFFFFF }, 3.0)
+    } else if !e.erasing {
+        let y = e.y(l, nearest(c.beats, e.t(l, my), parts(e.snap)))
+        p.alpha(0.5)
+        p.stamp(on, x - r * 1.25, y - r * 1.25, r * 2.5)
+        p.alpha(1.0)
+        p.rect(l.x, y - 1.0, l.w, 2.0, 0xFFFFFF)
+    }
+}
