@@ -55,6 +55,7 @@ Push to `main` and press **Deploy**, or turn on **Autodeploy**. The songs stay. 
 ## If something goes wrong
 
 - **The deploy stops with "Set UPLOAD_PASSWORD":** step 4 is missing.
+- **The build fails with "pkg: /usr/bin/git failed":** the server's connection to GitHub was too slow or dropped. Deploy again; the steps that worked aren't repeated.
 - **404 or Bad Gateway:** check the domain's service and port, and redeploy. Domains only take effect on a deploy.
 - **No certificate:** the domain doesn't point at the server yet, or ports 80 and 443 are closed.
 - **Large songs fail to upload:** Traefik cuts off uploads that take over 60 seconds. In Dokploy's Traefik settings, in `traefik.yml`, add this to the `websecure` entry point, keep what is already there, and restart Traefik:
@@ -67,9 +68,13 @@ Push to `main` and press **Deploy**, or turn on **Autodeploy**. The songs stay. 
 
   This applies to every site on the server.
 
-## Why no port is published
+## Why the compose file has no `ports:`
 
-The server speaks plain HTTP, and Traefik adds HTTPS in front of it. Blood's own TLS is unaudited, so the game doesn't use it. Adding `ports:` to the compose file would let people go around Traefik without encryption.
+You don't need to do anything here; this only explains why it's missing.
+
+Visitors reach Traefik first, the part of Dokploy that handles `https://`. Traefik passes their requests to the game inside the server. The game itself only speaks plain, unencrypted HTTP.
+
+`ports:` would open the game directly to the internet, at `http://your-server:8080`. Anyone using that address would skip Traefik, and their upload password would travel unencrypted.
 
 ## Try it on your own computer
 

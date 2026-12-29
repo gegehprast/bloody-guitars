@@ -1,0 +1,23 @@
+namespace bloody_server.page
+
+// Link previews, as in Discord, need the picture's full address. The page only has
+// its name, since it can't know where it will be deployed.
+
+const NAME: str = "content=\"preview.png\""
+
+/// The page with the picture's full address, going by the address it was asked for.
+/// `proto` is what Traefik says the visitor used.
+pub fn addressed(page: str, host: str, proto: str) -> str {
+    if !plain(host) { return page.clone() }
+    page.replace(NAME, "content=\"${if proto == "https" { "https" } else { "http" }}://$host/preview.png\"")
+}
+
+/// Whether this can only be a host name with perhaps a port. Anyone can send anything.
+priv fn plain(host: str) -> bool {
+    if host.is_empty() || host.len() > 253 { return false }
+    for c in host.chars() {
+        let fine = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 58
+        if !fine { return false }
+    }
+    true
+}

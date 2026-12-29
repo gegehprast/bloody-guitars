@@ -1,0 +1,12 @@
+namespace bloody_server.page_tests
+
+const PAGE: str = "<meta property=\"og:image\" content=\"preview.png\">"
+
+test "the preview picture gets a full address" {
+    assert bloody_server.page.addressed(PAGE, "guitars.example.com", "https") == "<meta property=\"og:image\" content=\"https://guitars.example.com/preview.png\">"
+    assert bloody_server.page.addressed(PAGE, "localhost:8080", "") == "<meta property=\"og:image\" content=\"http://localhost:8080/preview.png\">"
+}
+
+test "a made up host name can't put anything in the page" {
+    for host in ["", "a\"><script>", "a b", "a/b", "é.com"] { assert bloody_server.page.addressed(PAGE, host, "https") == PAGE }
+}

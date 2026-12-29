@@ -23,6 +23,7 @@ priv fn kind_of(name: str) -> str {
     match name {
         "index.html" => "text/html; charset=utf-8",
         "style.css" => "text/css; charset=utf-8",
+        "preview.png" => "image/png",
         "host.js" | "bloody.wasm.js" => "text/javascript; charset=utf-8",
         _ => "",
     }
@@ -66,8 +67,8 @@ layer Site(setup: view Setup, move shelf: bloody_server.songs.Shelf): http.App n
         if http.unmatched_response(req) is .Some(answer) { return answer }
         let first = req.param(0) ?? ""
         match req.route_id {
-            1 => send_file(setup.web, "index.html", req.header("If-None-Match") ?? ""),
-            2 => send_file(setup.web, first, req.header("If-None-Match") ?? ""),
+            1 => send_page(setup.web, req.header("Host") ?? "", req.header("X-Forwarded-Proto") ?? "", req.header("If-None-Match") ?? ""),
+            2 => if first == "index.html" { send_page(setup.web, req.header("Host") ?? "", req.header("X-Forwarded-Proto") ?? "", req.header("If-None-Match") ?? "") } else { send_file(setup.web, first, req.header("If-None-Match") ?? "") },
             3 => json(200, std.json.encode(Hello { ok: true, locked: !setup.password.is_empty(), most: setup.song_mb })),
             4 => {
                 // In hexadecimal, since headers can't carry every letter.
@@ -146,11 +147,24 @@ priv fn send_file(web: str, name: str, had: str) -> http.Response needs { std.sy
     let kind = kind_of(name)
     if kind.is_empty() { return http.Response.status(404) }
     let bytes: Option<Vec<u8>> = try std.sys.Fs.read("$web/$name")
+    if bytes is .Some(b) { answer(move b, kind, had) } else { http.Response.status(404) }
+}
+
+/// The page itself, with the full address of its preview picture.
+priv fn send_page(web: str, host: str, proto: str, had: str) -> http.Response needs { std.sys.Fs } {
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read("$web/index.html")
     if bytes is .Some(b) {
-        let sum = std.crypto.sha256(b)
-        let tag = "\"${bloody_server.songs.hex(sum[0..8])}\""
-        if had.contains(tag) { return http.Response.empty(304).with_header("ETag", tag).with_header("Cache-Control", "no-cache") }
-        http.Response.bytes(200, b).with_header("ETag", tag).with_content_type(kind).with_header("Cache-Control", "no-cache").with_header("X-Content-Type-Options", "nosniff") } else { http.Response.status(404) }
+        let page = bloody_server.page.addressed(std.text.from_utf8_lossy(b), host, proto)
+        answer(std.bytes.of_str(page), kind_of("index.html"), had)
+    } else { http.Response.status(404) }
+}
+
+/// An answer that the browser only gets again if it changed.
+priv fn answer(move b: Vec<u8>, kind: str, had: str) -> http.Response {
+    let sum = std.crypto.sha256(b)
+    let tag = "\"${bloody_server.songs.hex(sum[0..8])}\""
+    if had.contains(tag) { return http.Response.empty(304).with_header("ETag", tag).with_header("Cache-Control", "no-cache") }
+    http.Response.bytes(200, move b).with_header("ETag", tag).with_content_type(kind).with_header("Cache-Control", "no-cache").with_header("X-Content-Type-Options", "nosniff")
 }
 
 priv fn number(name: str, other: u64) -> u64 needs { std.sys.Env } {
