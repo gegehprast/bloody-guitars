@@ -1,0 +1,16 @@
+namespace bloody.band_tests
+
+test "the house song opens with a zig-zag on every difficulty" {
+    let n = bloody.band.length()
+    let left: Vec<f32> = Vec.filled(n, 0.0)
+    let right: Vec<f32> = Vec.filled(n, 0.0)
+    bloody.band.play(mut left, mut right)
+    for i in 0..n { left[i] = (left[i] + right[i]) / 2.0 }
+    let c = bloody.chart.generate(left, 44100.0)
+    for level in 0..4 {
+        let r = bloody.round.start(c, level, false)
+        let early = false
+        for k in r.chains { if k.shape == .ZigZag && r.notes[k.from].t < 3.0 { early = true } }
+        assert early
+    }
+}
