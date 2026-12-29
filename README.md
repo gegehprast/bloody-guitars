@@ -1,6 +1,6 @@
 # Bloody Guitars
 
-A Guitar Hero style browser game written in [Blood](https://blood-lang.org/). It builds its note charts from any MP3.
+A guitar rhythm game for the browser, written in [Blood](https://blood-lang.org/). It builds its note charts from any MP3.
 
 ## Play
 
