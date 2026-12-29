@@ -61,6 +61,9 @@ pub struct Round {
     dead: bool = false
     held: Vec<bool>
     flash: Vec<f32>
+    // Light on each string, and how far up the neck its last pulse has run.
+    glow: Vec<f32>
+    pulse: Vec<f32>
     bursts: Vec<(u64, u64, bool)>
 }
 
@@ -85,7 +88,7 @@ pub fn Game.new() -> Game {
 }
 
 priv fn blank() -> Round {
-    Round { notes: [], phrases: [], errors: [], word: "", held: Vec.filled(5, false), flash: Vec.filled(5, 0.0), bursts: [] }
+    Round { notes: [], phrases: [], errors: [], word: "", held: Vec.filled(5, false), flash: Vec.filled(5, 0.0), glow: Vec.filled(5, 0.0), pulse: Vec.filled(5, 1.0), bursts: [] }
 }
 
 pub fn start(c: bloody.chart.Chart, level: u64, auto: bool) -> Round {
@@ -139,6 +142,7 @@ priv fn Round.hit(mut r: Round, i: u64, t: f32) {
         }
     }
     r.flash[n.lane] = 1.0
+    r.pulse[n.lane] = 0.0
     r.bursts.push((n.lane, 14, n.phrase >= 0))
 }
 
@@ -235,6 +239,7 @@ priv fn Round.strike(mut r: Round, t: f32) -> bool {
 pub fn Round.press(mut r: Round, lane: u64, t: f32, rules: Rules) -> u32 {
     if r.over || r.auto || r.held[lane] { return 0 }
     r.held[lane] = true
+    r.pulse[lane] = 0.0
     if rules.strum {
         // The strum may have come a moment before the fret.
         if r.pending is .Some(_) { if r.strike(t) { r.pending = .None } }
@@ -313,6 +318,18 @@ pub fn Round.tick(mut r: Round, t: f32, length: f32, rules: Rules) -> u32 {
         events = events | FINISHED
     }
     events
+}
+
+/// Let the lights on the neck rise and die away over `dt` seconds.
+pub fn Round.shimmer(mut r: Round, dt: f32) {
+    for l in 0..5 {
+        // Quick to light, slow to fade.
+        let goal = if r.held[l] { 1.0 } else { 0.0 }
+        let rate = if r.held[l] { -18.0 } else { -4.5 }
+        r.glow[l] = std.f32.max(goal + (r.glow[l] - goal) * std.f32.exp(dt * rate), r.flash[l])
+        r.pulse[l] = std.f32.min(1.0, r.pulse[l] + dt * 2.4)
+        r.flash[l] = r.flash[l] * std.f32.exp(dt * -11.0)
+    }
 }
 
 pub fn Round.percent(r: Round) -> u64 { r.hits * 100 / std.num.max(r.notes.len(), 1) }

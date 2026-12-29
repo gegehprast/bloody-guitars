@@ -29,6 +29,8 @@ fn Pen.line(mut p: Pen, color: u32, width: f32) { p.op(9.0, [color.to_f32(), wid
 fn Pen.alpha(mut p: Pen, a: f32) { p.op(10.0, [std.f32.clamp(a, 0.0, 1.0)]) }
 fn Pen.rect(mut p: Pen, x: f32, y: f32, w: f32, h: f32, color: u32) { p.op(11.0, [x, y, w, h, color.to_f32()]) }
 fn Pen.fade(mut p: Pen, x0: f32, y0: f32, x1: f32, y1: f32, from: u32, to: u32) { p.op(12.0, [x0, y0, x1, y1, from.to_f32(), to.to_f32()]) }
+/// Fill from `color` at the first point to nothing at the second.
+fn Pen.beam(mut p: Pen, x0: f32, y0: f32, x1: f32, y1: f32, color: u32) { p.op(23.0, [x0, y0, x1, y1, color.to_f32()]) }
 fn Pen.save(mut p: Pen) { p.op(13.0, []) }
 fn Pen.restore(mut p: Pen) { p.op(14.0, []) }
 fn Pen.clip(mut p: Pen) { p.op(15.0, []) }
@@ -345,6 +347,59 @@ priv fn strip(mut p: Pen, v: View, l0: f32, l1: f32, z0: f32, z1: f32, color: u3
     p.shape([(v.x(l0, z0), v.y(z0)), (v.x(l1, z0), v.y(z0)), (v.x(l1, z1), v.y(z1)), (v.x(l0, z1), v.y(z1))], color)
 }
 
+/// A strip of light, solid at `z0` and gone by `z1`.
+priv fn ray(mut p: Pen, v: View, l0: f32, l1: f32, z0: f32, z1: f32, color: u32) {
+    p.trace([(v.x(l0, z0), v.y(z0)), (v.x(l1, z0), v.y(z0)), (v.x(l1, z1), v.y(z1)), (v.x(l0, z1), v.y(z1))])
+    p.close()
+    p.beam(0.0, v.y(z0), 0.0, v.y(z1), color)
+}
+
+/// The light on a pressed string: a beam that thins out towards the stage, a
+/// ring shot up the neck on each press, and embers rising while it is held.
+priv fn string_light(mut p: Pen, v: View, r: bloody.round.Round, l: u64, calm: bool) {
+    let lane = l.to_f32()
+    let color = lane_color(l)
+    let glow = r.glow[l]
+    if glow > 0.01 {
+        // Reach is even on screen, so turn it back into depth.
+        let k = 1.0 - (1.0 - v.k(1.0)) * std.f32.min(1.0, 0.3 + glow * 0.7)
+        let top = (1.0 / k - 1.0) / 3.4
+        p.alpha(glow * 0.38)
+        ray(mut p, v, lane + 0.02, lane + 0.98, -0.075, top, color)
+        p.alpha(glow * 0.4)
+        ray(mut p, v, lane + 0.2, lane + 0.8, -0.075, top * 0.8, color)
+        p.alpha(glow * 0.6)
+        ray(mut p, v, lane + 0.42, lane + 0.58, -0.075, top * 0.6, 0xFFF3D6)
+    }
+    if !calm {
+        if r.pulse[l] < 1.0 {
+            // Fast at first, slowing and fading as it nears the stage.
+            let left = 1.0 - r.pulse[l]
+            let z = 0.95 * (1.0 - left * left)
+            let u = v.half / 5.0 * v.k(z)
+            p.alpha(left * 0.75)
+            ray(mut p, v, lane + 0.12, lane + 0.88, z, z * 0.45, color)
+            p.alpha(left)
+            p.path()
+            p.oval(v.x(lane + 0.5, z), v.y(z), u * 0.78, u * 0.36, 0.0)
+            p.line(color, u * 0.2)
+            p.path()
+            p.oval(v.x(lane + 0.5, z), v.y(z), u * 0.78, u * 0.36, 0.0)
+            p.line(0xFFF3D6, u * 0.07)
+        }
+        if r.held[l] {
+            for i in 0..5 {
+                let seat = (i * 3 % 5).to_f32()
+                let z = ((r.now + 9.0) * (0.55 + seat * 0.06) + i.to_f32() * 0.21).fract()
+                let x = lane + 0.16 + seat * 0.17
+                p.alpha(glow * (1.0 - z) * std.f32.min(1.0, z * 8.0) * 0.9)
+                p.blob(v.x(x, z), v.y(z), v.half * 0.012 * v.k(z), v.half * 0.034 * v.k(z), 0.0, 0xFFE9C0)
+            }
+        }
+    }
+    p.alpha(1.0)
+}
+
 pub fn neck(mut p: Pen, v: View, r: bloody.round.Round, beats: [f32], rules: bloody.round.Rules) {
     let far: f32 = 1.0
     let front: f32 = -0.075
@@ -365,11 +420,7 @@ pub fn neck(mut p: Pen, v: View, r: bloody.round.Round, beats: [f32], rules: blo
     }
     for l in 0..5 {
         let lane = l.to_f32()
-        if r.held[l] || r.flash[l] > 0.02 {
-            p.alpha(if r.held[l] { 0.34 } else { r.flash[l] * 0.4 })
-            strip(mut p, v, lane, lane + 1.0, 0.55, front, lane_color(l))
-            p.alpha(1.0)
-        }
+        string_light(mut p, v, r, l, rules.calm)
         strip(mut p, v, lane + 0.485, lane + 0.515, far, front, if r.raging { 0xFFD9A0 } else { 0xBFA28C })
     }
     for l in 0..5 {
@@ -453,7 +504,7 @@ priv fn spill(mut g: bloody.round.Game, dt: f32) {
             }
         }
         g.round.bursts.clear()
-        for l in 0..5 { g.round.flash[l] = g.round.flash[l] * std.f32.exp(dt * -11.0) }
+        g.round.shimmer(dt)
     }
     for s in mut g.sparks {
         s.life -= dt * 1.7

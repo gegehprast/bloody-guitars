@@ -358,6 +358,7 @@ function replay(c, d, n) {
     case 20: c.font = `700 ${d[i + 3]}px "Barlow Condensed",sans-serif`; c.fillStyle = hex(d[i + 4]); c.fillText(keyName(set.keys[set.mode][d[i]]), d[i + 1], d[i + 2]); i += 5; break;
     case 21: c.drawImage(sprites[d[i]], d[i + 1], d[i + 2], d[i + 3], d[i + 3]); i += 4; break;
     case 22: c.drawImage(layers[d[i]], d[i + 1], d[i + 2]); i += 3; break;
+    case 23: { const g = c.createLinearGradient(d[i], d[i + 1], d[i + 2], d[i + 3]), s = hex(d[i + 4]); g.addColorStop(0, s); g.addColorStop(0.5, s + '59'); g.addColorStop(1, s + '00'); c.fillStyle = g; c.fill(); i += 5; break; }
     default: throw Error(`unknown drawing code ${d[i - 1]} at ${i - 1}`);
   }
 }

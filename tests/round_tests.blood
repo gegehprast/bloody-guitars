@@ -80,3 +80,16 @@ test "autoplay is flawless" {
     assert r.verdict() == "Flawless slaughter"
     assert r.skulls() == 5
 }
+
+test "a pressed string lights fast and fades slowly" {
+    let r = bloody.round.start(song([(9.0, 2, 0.0)]), 0, false)
+    r.press(2, 1.0, bloody.round.Rules {})
+    assert r.pulse[2] == 0.0
+    for _ in 0..12 { r.shimmer(1.0 / 60.0) }
+    assert r.glow[2] > 0.95 && r.glow[1] == 0.0
+    r.release(2)
+    r.shimmer(0.1)
+    assert r.glow[2] > 0.5
+    for _ in 0..90 { r.shimmer(1.0 / 60.0) }
+    assert r.glow[2] < 0.01 && r.pulse[2] == 1.0
+}
