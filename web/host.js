@@ -372,7 +372,7 @@ function layout() {
   canvas.width = w * dpr; canvas.height = h * dpr; c.setTransform(dpr, 0, 0, dpr, 0, 0); prepare(c);
   B.bg_layout(game, SCREENS[screen], w, h);
   const fans = h * (screen === 'menu' ? 0.2 : 0.24);
-  layers = [picture(0, w, h), picture(1, w, fans), picture(2, w + 30, fans)];
+  layers = [picture(0, w, h), picture(1, w + 60, fans), picture(2, w + 60, fans), picture(15, w + 90, fans)];
 }
 
 let shown = {};

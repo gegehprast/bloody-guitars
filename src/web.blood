@@ -129,7 +129,7 @@ pub fn frame(h: u64, screen: u32, clock: f32, dt: f32, resuming: bool, mut out: 
 }
 
 /// Pictures the page keeps: 0 backdrop, 1 and 2 crowds, 3 to 8 skull notes,
-/// 9 to 14 results with that many skulls won.
+/// 9 to 14 results with that many skulls won, 15 the crowd's raised hands.
 @export("bg_picture")
 pub fn picture(h: u64, which: u32, w: f32, height: f32, mut out: [f32]) -> u32 {
     let ops: Vec<f32> = std.hot.with_box(h) { g: bloody.round.Game =>
@@ -137,6 +137,7 @@ pub fn picture(h: u64, which: u32, w: f32, height: f32, mut out: [f32]) -> u32 {
         match which {
             0 => bloody.draw.backdrop(mut pen, g.view),
             1 | 2 => bloody.draw.crowd(mut pen, w, height, which.to_u64()),
+            15 => bloody.draw.hands(mut pen, w, height),
             _ => {
                 if which < 9 { bloody.draw.sprite(mut pen, (which - 3).to_u64()) }
                 else { for i in 0..5 { bloody.draw.skull(mut pen, 60.0 + i.to_f32() * 70.0, 40.0, 28.0, if i < (which - 9).to_u64() { 0xE8262E } else { 0x4A151A }, 0.0) } }

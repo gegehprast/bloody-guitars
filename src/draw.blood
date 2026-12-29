@@ -181,6 +181,28 @@ pub fn crowd(mut p: Pen, w: f32, h: f32, seed: u64) {
     }
 }
 
+/// Raised arms that rise behind a row of fans when the crowd goes wild.
+pub fn hands(mut p: Pen, w: f32, h: f32) {
+    let u = h / 5.0
+    let x = -u * 0.4
+    let i: u64 = 0
+    while x < w + u {
+        let n = (i * 11 + 2) % 7
+        let y = h - u * (3.1 + n.to_f32() * 0.17)
+        let lean = ((i * 5 % 3).to_f32() - 1.0) * u * 0.25
+        p.trace([(x, h), (x + lean, y)])
+        p.line(INK, u * 0.3)
+        p.disc(x + lean, y, u * 0.27, INK)
+        for k in 0..3 {
+            let f = k.to_f32() - 1.0
+            p.trace([(x + lean + f * u * 0.14, y), (x + lean + f * u * 0.27, y - u * 0.46)])
+            p.line(INK, u * 0.12)
+        }
+        i += 1
+        x += u * 0.95
+    }
+}
+
 // ---------- characters ----------
 
 pub fn skull(mut p: Pen, x: f32, y: f32, r: f32, color: u32, look: f32) {
@@ -224,24 +246,29 @@ priv fn limb(mut p: Pen, points: [(f32, f32)], w: f32) {
     p.line(BONE, w)
 }
 
-/// How the guitarist is moving: `nod` headbangs, `strum` is the picking arm
-/// from -1 to 1, `fret` slides the other hand along the neck.
+/// How the guitarist is moving: `nod` headbangs towards `side`, `strum` is the
+/// picking arm from -1 to 1, `fret` slides the other hand along the neck, `sway`
+/// leans the body, `lift` raises the left (below 0) or right foot, `raise` holds
+/// the guitar high, `flinch` recoils, and `wild` whirls the hair round to `spin`.
 @derive(Copy)
-pub struct Pose { nod: f32, strum: f32, fret: f32, rage: bool }
+pub struct Pose { nod: f32 = 0.2, side: f32 = 0.0, strum: f32 = 0.0, fret: f32 = 0.5, sway: f32 = 0.0, lift: f32 = 0.0, raise: f32 = 0.0, flinch: f32 = 0.0, wild: f32 = 0.0, spin: f32 = 0.0, rage: bool = false }
 
 /// The guitarist, `size` pixels tall with feet at (x, y).
 pub fn guitarist(mut p: Pen, x: f32, y: f32, size: f32, pose: Pose) {
     let bend = pose.nod * 0.5
+    let lean = pose.sway + pose.flinch * 0.09
+    let hip = lean * 4.4
     p.save()
     p.move_by(x, y)
     p.scale(size / 10.0)
     for side in 0..2 {
         let d = if side == 0 { -1.0 } else { 1.0 }
-        limb(mut p, [(d * 0.5, bend * 0.3 - 4.4), (d * 1.25, bend * 0.2 - 2.4), (d * 1.7, -0.5)], 0.34)
-        p.shape([(d * 1.3, -1.5), (d * 2.1, -1.4), (d * 2.15, -0.6), (d * 2.8, -0.25), (d * 2.8, 0.0), (d * 1.25, 0.0)], INK)
+        let up = std.f32.max(0.0, d * pose.lift)
+        limb(mut p, [(d * 0.5 + hip, bend * 0.3 - 4.4), (d * (1.25 + up * 0.35) + hip * 0.5, bend * 0.2 - 2.4 - up * 0.8), (d * 1.7, -0.5 - up)], 0.34)
+        p.shape([(d * 1.3, -1.5 - up), (d * 2.1, -1.4 - up), (d * 2.15, -0.6 - up), (d * 2.8, -0.25 - up), (d * 2.8, -up), (d * 1.25, -up)], INK)
     }
     p.move_by(0.0, bend * 0.4)
-    p.turn(-0.06 - bend * 0.12)
+    p.turn(lean - 0.06 - bend * 0.12)
     // Vest, spine and ribs.
     p.shape([(-1.5, -7.5), (1.5, -7.5), (1.05, -4.1), (-1.05, -4.1)], INK)
     limb(mut p, [(0.0, -7.4), (0.0, -4.4)], 0.24)
@@ -255,25 +282,37 @@ pub fn guitarist(mut p: Pen, x: f32, y: f32, size: f32, pose: Pose) {
     }
     limb(mut p, [(-1.4, -7.35), (1.4, -7.35)], 0.28)
     // Head, hair and, in a rage, burning eyes.
-    let hx = -0.2 - bend * 0.9
-    let hy = bend * 1.2 - 8.7
+    let toss = pose.side * pose.nod
+    // The whirl starts and ends at rest.
+    let whirl = pose.wild * (pose.spin * 0.5).sin()
+    let hx = -0.2 - bend * 0.9 + toss * 0.45 + whirl * pose.spin.sin() * 0.8 + pose.flinch * 0.35
+    let hy = bend * 1.2 - 8.7 + whirl * (1.0 - pose.spin.cos()) * 0.35
+    let trail = whirl * ((pose.spin - 1.1).sin() * 2.4 - pose.spin.sin()) - toss * 0.9 - pose.flinch * 0.8
+    let fly = whirl * (1.0 - (pose.spin - 1.1).cos()) * 1.3 + pose.flinch * 0.5
     limb(mut p, [(0.0, -7.4), (hx, hy + 0.5)], 0.24)
     for i in 0..9 {
         let q = i.to_f32() / 8.0 - 0.5
         p.path()
         p.from(hx + q * 1.3, hy - 0.7)
-        p.bend(hx + q * 3.6 - bend, hy - 0.3, hx + q * 3.4 - bend * 2.6, hy + 2.0 - bend * 0.5 + (i % 3).to_f32() * 0.3)
+        p.bend(hx + q * 3.6 - bend + trail * 0.3, hy - 0.3 - fly * 0.4, hx + q * 3.4 - bend * 2.6 + trail, hy + 2.0 - bend * 0.5 - fly + (i % 3).to_f32() * 0.3)
         p.line(INK, 0.42)
     }
-    skull(mut p, hx, hy, 0.98, BONE, bend * -2.0)
-    if pose.rage {
-        p.disc(hx - 0.4, hy - 0.05, 0.16, 0xFF3B2E)
-        p.disc(hx + 0.4, hy - 0.05, 0.16, 0xFF3B2E)
-    }
-    // A red flying V.
     p.save()
-    p.move_by(-0.4, -4.9)
-    p.turn(-0.42)
+    p.move_by(hx, hy)
+    p.turn(toss * 0.2 + whirl * pose.spin.sin() * 0.3 + pose.flinch * 0.28)
+    skull(mut p, 0.0, 0.0, 0.98, BONE, bend * -2.0)
+    if pose.rage {
+        p.disc(-0.4, -0.05, 0.16, 0xFF3B2E)
+        p.disc(0.4, -0.05, 0.16, 0xFF3B2E)
+    }
+    p.restore()
+    // A red flying V.
+    let gx = pose.raise * 0.5 - 0.4
+    let gy = -4.9 - pose.raise * 0.5
+    let tilt = -0.42 - pose.raise * 0.36
+    p.save()
+    p.move_by(gx, gy)
+    p.turn(tilt)
     let red: u32 = 0xD3222A
     p.shape([(1.1, -0.42), (-2.9, -1.9), (-3.0, -1.1), (-1.0, 0.0), (-3.0, 1.1), (-2.9, 1.9), (1.1, 0.42)], red)
     p.line(INK, 0.18)
@@ -287,14 +326,15 @@ pub fn guitarist(mut p: Pen, x: f32, y: f32, size: f32, pose: Pose) {
     p.restore()
     // Arms in front.
     let n = 1.6 + pose.fret * 2.4
-    let fx = n * 0.913 - 0.4
-    let fy = -4.75 - n * 0.408
-    let py = pose.strum * 0.55 - 4.75
-    limb(mut p, [(1.4, -7.3), (2.35 + pose.fret * 0.4, -5.3 - pose.fret * 0.2), (fx, fy)], 0.28)
-    limb(mut p, [(-1.4, -7.3), (-2.5, -5.6), (-0.75, py)], 0.28)
+    let fx = gx + n * tilt.cos()
+    let fy = gy + 0.15 + n * tilt.sin()
+    let px = gx - 0.3
+    let py = gy + 0.15 + pose.strum * 0.55
+    limb(mut p, [(1.4, -7.3), (2.35 + pose.fret * 0.4 + pose.raise * 0.5, -5.3 - pose.fret * 0.2 - pose.raise * 0.6), (fx, fy)], 0.28)
+    limb(mut p, [(-1.4, -7.3), (-2.5, -5.6 - pose.raise * 0.4), (px - 0.05, py)], 0.28)
     p.disc(fx, fy, 0.33, BONE)
     p.line(INK, 0.14)
-    p.disc(-0.7, py, 0.33, BONE)
+    p.disc(px, py, 0.33, BONE)
     p.line(INK, 0.14)
     p.restore()
 }
@@ -424,37 +464,141 @@ priv fn spill(mut g: bloody.round.Game, dt: f32) {
     g.sparks.retain { s => s.life > 0.0 }
 }
 
+/// How hard beat `b` is hit: the first of each bar hardest, livelier when busy.
+priv fn blow(b: u64, energy: f32) -> f32 { (if b % 4 == 0 { 1.0 } else if b % 2 == 0 { 0.6 } else { 0.45 }) * (0.35 + energy * 0.75) }
+
+/// 0 to 1 and back between beats, falling away after each and diving into the next.
+priv fn dive(b: u64, phase: f32, energy: f32) -> f32 {
+    if phase < 0.8 {
+        let d = 1.0 - phase / 0.8
+        return blow(b, energy) * d * d
+    }
+    let d = (phase - 0.8) / 0.2
+    blow(b + 1, energy) * d * d * (3.0 - 2.0 * d)
+}
+
+/// The beat being played and how far through it we are.
+priv fn count(mut g: bloody.round.Game, clock: f32) -> (u64, f32) {
+    let beats = g.chart.beats.len()
+    if !g.live || beats < 2 {
+        // The menu has a beat of its own, two a second.
+        let q = if g.live { 0.5 } else { clock * 2.0 }
+        return (q.to_u64(), q.fract())
+    }
+    let now = g.round.now
+    if g.beat + 1 >= beats || g.chart.beats[g.beat] > now { g.beat = 0 }
+    while g.beat + 2 < beats && g.chart.beats[g.beat + 1] <= now { g.beat += 1 }
+    let from = g.chart.beats[g.beat]
+    let gap = g.chart.beats[g.beat + 1] - from
+    // Wind up for the first beat and come to rest after the last.
+    if now < from { return (63, std.f32.clamp(1.0 - (from - now) / gap, 0.8, 1.0)) }
+    if now >= from + gap { return (g.beat + 1, std.f32.min((now - from) / gap - 1.0, 0.8)) }
+    (g.beat, (now - from) / gap)
+}
+
+/// How busy the next few seconds are: about 0.5 is usual for this song.
+priv fn bustle(g: bloody.round.Game) -> f32 {
+    let r = g.round
+    let soon: u64 = 0
+    for i in r.first..r.notes.len() {
+        if r.notes[i].t > r.now + 2.5 { break }
+        if r.notes[i].t >= r.now { soon += 1 }
+    }
+    let usual = r.notes.len().to_f32() / std.f32.max(g.chart.length, 1.0) * 2.5
+    std.f32.clamp(soon.to_f32() / std.f32.max(usual, 0.5) * 0.5, 0.1, 1.0)
+}
+
+/// Choose this frame's pose, and ease the band's mood along by `dt`.
+pub fn dance(mut g: bloody.round.Game, clock: f32, dt: f32) -> Pose {
+    let pose = Pose {}
+    if g.live {
+        pose.strum = std.f32.clamp(1.0 - (g.round.now - g.round.strummed) * 7.0, 0.0, 1.0) * 2.0 - 1.0
+        pose.fret = g.round.fret
+        pose.rage = g.round.raging
+    }
+    if g.live && g.round.dead {
+        pose.nod = 1.6
+        g.raise = 0.0
+        g.hands = 0.0
+        return pose
+    }
+    if g.rules.calm {
+        g.raise = 0.0
+        g.hands = 0.0
+        return pose
+    }
+    let (b, phase) = count(mut g, clock)
+    let along = phase + (b % 32).to_f32()
+    let part = along % 16.0
+    let mood = 0.55 + (clock * 0.23).sin() * 0.4
+    let high = along >= 28.0 && along < 31.5
+    let cheer = false
+    if g.live {
+        let since = g.round.now - g.round.cheer_at
+        cheer = since >= 0.0 && since < 1.6
+        high = cheer || (pose.rage && part >= 8.0 && part < 11.5)
+        mood = if pose.rage { 1.0 } else { bustle(g) }
+    } else {
+        pose.strum = (along * std.f32.TAU).sin() * (0.6 + (clock * 0.7).sin() * 0.4)
+        pose.fret = 0.5 + (clock * 1.1).sin() * 0.28 + (clock * 2.7 + 1.0).sin() * 0.2
+    }
+    g.energy += (mood - g.energy) * (1.0 - std.f32.exp(dt * -2.0))
+    g.raise += ((if high { 1.0 } else { 0.0 }) - g.raise) * (1.0 - std.f32.exp(dt * -9.0))
+    g.hands += ((if pose.rage || cheer { 1.0 } else { 0.0 }) - g.hands) * (1.0 - std.f32.exp(dt * -5.0))
+    pose.raise = g.raise
+    pose.nod = dive(b, phase, g.energy)
+    let next = if phase < 0.8 { b } else { b + 1 }
+    pose.side = if next % 4 == 0 { 0.0 } else if next % 2 == 0 { -1.0 } else { 1.0 }
+    // Sway more when there is less to play.
+    pose.sway = (along * std.f32.TAU / 8.0).sin() * (0.1 - g.energy * 0.06)
+    // Lift a foot, a different one each bar, and stamp it down on the first beat.
+    if b % 4 == 3 && phase > 0.4 {
+        let up = ((phase - 0.4) / 0.6 * std.f32.PI).sin() * std.f32.clamp(g.energy * 2.0 - 0.6, 0.0, 1.0)
+        pose.lift = if b % 8 == 3 { up } else { -up }
+    }
+    // Every fourth bar ends in a whirl of hair, if the music is lively.
+    if part >= 13.0 && part < 15.0 {
+        pose.spin = (part - 13.0) * std.f32.PI
+        pose.wild = std.f32.clamp((g.energy - 0.4) * 5.0, 0.0, 1.0)
+    }
+    if g.live {
+        let hurt = g.round.now - g.round.missed_at
+        if hurt >= 0.0 && hurt < 0.35 { pose.flinch = if hurt < 0.05 { hurt / 0.05 } else { 1.0 - (hurt - 0.05) / 0.3 } }
+    }
+    pose
+}
+
+/// The two rows of fans, each with its own bounce, and their hands in a frenzy.
+priv fn fans(mut p: Pen, mut g: bloody.round.Game, clock: f32) {
+    let v = g.view
+    let top = v.h * (if v.menu { 0.83 } else { 0.79 })
+    let left = v.left - 30.0
+    let back: (f32, f32) = (0.0, 0.0)
+    let front: (f32, f32) = (0.0, 0.0)
+    if !g.rules.calm {
+        let (b, phase) = count(mut g, clock)
+        let along = phase + (b % 32).to_f32()
+        let hop = v.h * (0.008 + g.energy * 0.018)
+        // The back row jumps on every beat, the front row on every other one.
+        back = ((along * std.f32.TAU / 8.0).sin() * 9.0, (phase * std.f32.PI).sin() * hop)
+        front = ((along * std.f32.TAU / 16.0 + 1.0).sin() * -14.0, (along * std.f32.PI / 2.0).sin().abs() * hop)
+    }
+    let hidden = (1.0 - g.hands) * v.h * 0.16
+    if g.hands > 0.01 { p.layer(3, left + back.0 * 2.0, top - v.h * 0.03 - back.1 * 1.4 + hidden) }
+    p.layer(1, left + back.0, top - back.1)
+    if g.hands > 0.01 { p.layer(3, left - 14.0 + front.0 * 0.5, top + v.h * 0.02 - front.1 * 1.4 + hidden) }
+    p.layer(2, left + front.0, top - front.1)
+}
+
 /// Record one picture of the game. `clock` drives idle motion, `dt` is the time since the last frame.
 pub fn frame(mut p: Pen, mut g: bloody.round.Game, screen: u32, clock: f32, dt: f32, resuming: bool) {
     let v = g.view
     spill(mut g, dt)
-    let still = g.rules.calm || screen == 2
-    let phase = (clock * 2.0).fract()
-    let pose = Pose { nod: 0.2, strum: if still { 0.0 } else { (clock * 16.0).sin() }, fret: if still { 0.5 } else { 0.5 + (clock * 1.1).sin() * 0.4 }, rage: false }
-    let dead = false
-    if g.live {
-        let beats = g.chart.beats.len()
-        if beats > 1 {
-            if g.beat + 1 >= beats || g.chart.beats[g.beat] > g.round.now { g.beat = 0 }
-            while g.beat + 2 < beats && g.chart.beats[g.beat + 1] <= g.round.now { g.beat += 1 }
-            let from = g.chart.beats[g.beat]
-            phase = std.f32.clamp((g.round.now - from) / (g.chart.beats[g.beat + 1] - from), 0.0, 1.0)
-        }
-        pose.strum = std.f32.clamp(1.0 - (g.round.now - g.round.strummed) * 7.0, 0.0, 1.0) * 2.0 - 1.0
-        pose.fret = g.round.fret
-        pose.rage = g.round.raging
-        dead = g.round.dead
-    }
-    if !still { pose.nod = (1.0 - phase) * (1.0 - phase) }
-    let jump = pose.nod * v.h * 0.018
-    if dead { pose.nod = 1.6 }
+    // A paused game holds its pose.
+    let pose = dance(mut g, clock, if screen == 2 { 0.0 } else { dt })
     p.layer(0, 0.0, 0.0)
     guitarist(mut p, v.cx, v.moon + v.r * 1.06, v.size, pose)
-    if !(v.menu && v.narrow) {
-        let top = v.h * (if v.menu { 0.8 } else { 0.76 }) + 14.0
-        p.layer(1, v.left, top - (v.h * 0.018 - jump))
-        p.layer(2, v.left - 30.0, top - jump)
-    }
+    if !(v.menu && v.narrow) { fans(mut p, mut g, clock) }
     if v.menu { return }
     if g.live {
         neck(mut p, v, g.round, g.chart.beats, g.rules)
