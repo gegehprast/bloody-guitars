@@ -20,6 +20,7 @@ const AGAIN: u32 = 65
 const BACK: u32 = 66
 const FIX: u32 = 67
 const TITLE: u32 = 70
+const SCORES: u32 = 25
 const SUMMARY: u32 = 71
 
 // More for the page to do: see `bloody.menu.Menu.press`.
@@ -31,15 +32,19 @@ const DO_QUIT: u32 = 0x80000
 const DO_RAGE: u32 = 0x90000
 const DO_KEEP: u32 = 0xF0000
 const DO_ONLINE: u32 = 0x110000
+const DO_BACK: u32 = 0x220000
 
-/// A new best score, for the page to store.
+/// A finished round's score, for the page to store. `best` if it beat the last one.
 @derive(std.Json)
-pub struct Record { level: u64, score: f64, percent: i64 }
+pub struct Record { level: u64, score: f64, percent: i64, streak: u64, best: bool, nofail: bool }
 
 /// Use any control on any screen. Returns what the page must do.
 pub fn press(mut g: bloody.round.Game, id: u32) -> u32 {
     g.menu.fresh = false
     if g.screen == 6 || g.screen == 7 { return bloody.online.press(mut g.menu, id) }
+    if g.screen == 9 { return bloody.board.press(mut g.menu, id) }
+    if g.screen == 10 && id == BACK { return DO_BACK }
+    if g.screen == 11 { return bloody.find.press(id) }
     if g.screen == 5 { return g.editor.press(mut g.chart, id) }
     if id == bloody.details.KEEP { return DO_KEEP }
     if id < PAUSE || id > FIX { return g.menu.press(id) }
@@ -64,7 +69,8 @@ pub fn commas(n: u64) -> str {
     out
 }
 
-/// Close the round: compare its score with the best so far, and keep it if it wins.
+/// Close the round, and compare its score with the best so far. Nothing to keep
+/// if the player bled out or the skeleton played.
 pub fn finish(mut g: bloody.round.Game) -> Option<Record> {
     g.menu.corrected = false
     g.menu.praise = ""
@@ -74,19 +80,19 @@ pub fn finish(mut g: bloody.round.Game) -> Option<Record> {
     if g.round.auto || at >= g.menu.list.songs.len() { return .None }
     let score = g.round.score.round()
     let old: f64 = if level < g.menu.list.songs[at].top.len() { g.menu.list.songs[at].top[level] } else { -1.0 }
+    let percent = g.round.percent().to_i64()
     if g.round.dead || score <= old {
         if old >= 0.0 { g.menu.praise = "Best ${commas(old.to_u64())}" }
-        return .None
+        return if g.round.dead || score == 0.0 { .None } else { .Some(Record { level: level, score: score, percent: percent, streak: g.round.longest, best: false, nofail: g.rules.nofail }) }
     }
     g.menu.praise = "New best score"
-    let percent = g.round.percent().to_i64()
     if level < g.menu.list.songs[at].top.len() { g.menu.list.songs[at].top[level] = score }
     if level < g.menu.list.songs[at].best.len() { g.menu.list.songs[at].best[level] = percent }
-    .Some(Record { level: level, score: score, percent: percent })
+    .Some(Record { level: level, score: score, percent: percent, streak: g.round.longest, best: true, nofail: g.rules.nofail })
 }
 
 /// Draw what belongs over screen 1 (playing), 2 (paused), 3 (results), 4 (title and artist),
-/// 6 (a room) or 7 (the upload password).
+/// 6 (a room), 7 (the upload password), 9 (a leaderboard), 10 (settings) or 11 (search).
 pub fn show(mut p: bloody.draw.Pen, mut g: bloody.round.Game, screen: u32, dt: f32) {
     let v = g.view
     if screen < 3 {
@@ -102,6 +108,9 @@ pub fn show(mut p: bloody.draw.Pen, mut g: bloody.round.Game, screen: u32, dt: f
     if screen == 3 { results(mut p, mut g.menu, g.round, v, g.chart.length) }
     if screen == 4 { bloody.details.show(mut p, mut g.menu, v) }
     if screen == 6 || screen == 7 { bloody.online.show(mut p, mut g.menu, v, screen) }
+    if screen == 9 { bloody.board.show(mut p, mut g.menu, v) }
+    if screen == 10 { bloody.title.settings(mut p, mut g.menu, v) }
+    if screen == 11 { bloody.find.show(mut p, mut g.menu, v) }
     g.menu.finish_frame(bloody.menu.Frame { x: 0.0, w: v.w, top: v.h * 0.02, end: v.h * 0.98 })
 }
 
@@ -236,7 +245,7 @@ priv fn results(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, r: bloody.round
     let late = r.lateness()
     let off = late.abs() >= 12.0
     let fix = off && !m.corrected
-    let tall = 487.0 + (if m.praise.is_empty() { 0.0 } else { 35.0 }) + (if off { 35.0 } else { 0.0 }) + (if fix { 56.0 } else { 0.0 }) - (if m.net.live { 56.0 } else { 0.0 })
+    let tall = 543.0 + (if m.praise.is_empty() { 0.0 } else { 35.0 }) + (if off { 35.0 } else { 0.0 }) + (if fix { 56.0 } else { 0.0 }) - (if m.net.live { 112.0 } else { 0.0 })
     let (f, from) = open(mut p, mut m, v, tall)
     let mid = v.w / 2.0
     let names: Vec<str> = ["Easy", "Medium", "Hard", "Expert"]
@@ -286,7 +295,10 @@ priv fn results(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, r: bloody.round
     if fix { y = button(mut p, mut m, f, y, FIX, "Correct my timing", false) }
     let live = m.net.live
     y = button(mut p, mut m, f, y, AGAIN, if live { "Back to the room" } else { "Play again" }, true)
-    if !live { button(mut p, mut m, f, y, BACK, "Back to setlist", false) }
+    if !live {
+        y = button(mut p, mut m, f, y, SCORES, "Leaderboard", false)
+        button(mut p, mut m, f, y, BACK, "Back to setlist", false)
+    }
     p.restore()
     m.say = "$verdict. $score points. $habit"
 }

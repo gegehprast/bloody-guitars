@@ -67,7 +67,7 @@ pub fn Rooms.new() -> Rooms { Rooms { list: [] } }
 pub fn Rooms.count(r: Rooms) -> u64 { r.list.len() }
 
 /// One line, and at most `most` bytes.
-priv fn tidy(s: str, most: u64) -> str {
+fn tidy(s: str, most: u64) -> str {
     let out = ""
     for c in s.chars() { out.push_scalar(if c < 32 || c == 127 { 32 } else { c }) }
     out[0..out.floor_char_boundary(std.num.min(out.len(), most))].trim()

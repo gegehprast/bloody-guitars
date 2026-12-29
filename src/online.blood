@@ -252,10 +252,20 @@ priv fn heading(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, f: bloody.menu.
 }
 
 priv fn outside(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.View) {
-    let tall = 522.0 + remark_height(m, v)
+    // A room's song goes to everyone through the server, where all songs are public.
+    let warn = if m.list.at < m.list.songs.len() && !m.list.songs[m.list.at].known { m.wrap("Opening a room shares your chosen song publicly: ${m.list.songs[m.list.at].name}.", 18.0, std.f32.min(420.0, v.w * 0.92) - 56.0) } else { [] }
+    let tall = 522.0 + remark_height(m, v) + warn.len().to_f32() * 25.0 + (if warn.is_empty() { 0.0 } else { 8.0 })
     let (f, from) = bloody.boxes.open(mut p, mut m, v, tall)
     let y = heading(mut p, mut m, f, from, "Play with others")
     y = remark(mut p, m, f, y)
+    if !warn.is_empty() {
+        m.offer(f, bloody.menu.Control { id: LIST, role: "text", label: "Opening a room shares your chosen song publicly: ${m.list.songs[m.list.at].name}.", x: f.x, y: y, w: f.w, h: warn.len().to_f32() * 25.0 })
+        for line in warn {
+            p.label(line, f.x, y + 12.0, 18.0, DIM, .Regular, .Left, 0.0)
+            y += 25.0
+        }
+        y += 8.0
+    }
     let name = m.set.name.clone()
     let code = m.net.code.clone()
     y = bloody.boxes.field(mut p, mut m, f, y, NAME, "Your name", name) + 4.0
@@ -263,7 +273,7 @@ priv fn outside(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.
     y = bloody.boxes.button(mut p, mut m, f, y, ALL, "Open a free-for-all", false) + 12.0
     y = bloody.boxes.field(mut p, mut m, f, y, CODE, "Or join with a room code", code)
     y = bloody.boxes.button(mut p, mut m, f, y, JOIN, "Join", false) + 6.0
-    bloody.boxes.button(mut p, mut m, f, y, BACK, "Back to setlist", false)
+    bloody.boxes.button(mut p, mut m, f, y, BACK, "Back", false)
     p.restore()
     m.say = m.net.note.clone()
 }

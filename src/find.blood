@@ -1,0 +1,57 @@
+namespace bloody.find
+
+// Searching the songs that people have shared.
+
+const SLAB: u32 = 0x25090C
+const BONE: u32 = 0xF3E3C6
+const DIM: u32 = 0xCDA893
+const BILE: u32 = 0xF2C230
+
+const WORDS: u32 = 39
+const TITLE: u32 = 70
+const BACK: u32 = 66
+const FIRST: u32 = 101
+
+// More for the page to do: see `bloody.menu.Menu.press`.
+const DO_BACK: u32 = 0x220000
+const DO_FETCH: u32 = 0x250000
+
+@derive(std.Json)
+pub struct Hit { name: str, artist: str, have: bool = false }
+
+@derive(std.Json)
+pub struct News { songs: Vec<Hit>, note: str = "" }
+
+pub struct Found { words: str, news: News }
+
+pub fn Found.new() -> Found { Found { words: "", news: News { songs: [] } } }
+
+pub fn press(id: u32) -> u32 { if id >= FIRST { DO_FETCH | (id - FIRST) / 2 } else if id == BACK { DO_BACK } else { 0 } }
+
+pub fn show(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.View) {
+    let count = m.found.news.songs.len()
+    let list = std.f32.max(count.to_f32() * 58.0, 290.0)
+    let (f, from) = bloody.boxes.open(mut p, mut m, v, 56.0 + 54.0 + 86.0 + 33.0 + list + 14.0 + 46.0)
+    p.label("Find songs", f.x + f.w / 2.0, from + 20.0, 38.0, BONE, .Gothic, .Centre, f.w)
+    m.offer(f, bloody.menu.Control { id: TITLE, role: "heading", label: "Find songs", x: f.x, y: from, w: f.w, h: 40.0 })
+    let words = m.found.words.clone()
+    let y = bloody.boxes.field(mut p, mut m, f, from + 54.0, WORDS, "Title or artist of a shared song", words) + 4.0
+    p.label(m.found.news.note, f.x, y + 12.0, 18.0, BILE, .Regular, .Left, f.w)
+    y += 33.0
+    for i in 0..count {
+        let id = FIRST + i.to_u32() * 2
+        let at = y + i.to_f32() * 58.0
+        let have = m.found.news.songs[i].have
+        let name = m.found.news.songs[i].name.clone()
+        let artist = if m.found.news.songs[i].artist.is_empty() { "Unknown artist" } else { m.found.news.songs[i].artist.clone() }
+        p.slab(f.x, at, f.w, 54.0, 6.0, if m.hover == id { 0x3A1014 } else { SLAB })
+        p.label(name, f.x + 14.0, at + 18.0, 18.0, BONE, .Bold, .Left, f.w - 100.0)
+        p.label(artist, f.x + 14.0, at + 38.0, 16.0, DIM, .Regular, .Left, f.w - 100.0)
+        p.label(if have { "Choose" } else { "Add" }, f.x + f.w - 14.0, at + 27.0, 18.0, if have { DIM } else { BILE }, .Bold, .Right, 0.0)
+        m.offer(f, bloody.menu.Control { id: id, role: "button", label: "${if have { "Choose" } else { "Add" }} $name, $artist", x: f.x, y: at, w: f.w, h: 54.0 })
+        m.ring(mut p, id, f.x, at, f.w, 54.0)
+    }
+    bloody.boxes.button(mut p, mut m, f, y + list + 14.0, BACK, "Back", false)
+    p.restore()
+    m.say = m.found.news.note.clone()
+}

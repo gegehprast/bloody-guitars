@@ -17,6 +17,7 @@ const TEXT: f32 = 18.0
 const LINE: f32 = 25.0
 const ROW: f32 = 59.0
 const LIST: f32 = 270.0
+const LEAST: f32 = 140.0
 
 // Control ids. Difficulties, styles and fret keys count up from theirs; each
 // song has two, one to choose it and one to remove it.
@@ -30,6 +31,14 @@ const DETAILS: u32 = 7
 const EDIT: u32 = 8
 const EXPORT: u32 = 9
 const FOOT: u32 = 22
+const SCORES: u32 = 25
+const SETTINGS: u32 = 26
+const FIND: u32 = 27
+const HOME: u32 = 28
+const THEME: u32 = 38
+const MADE: u32 = 49
+/// The way on from the main menu, see `bloody.title`.
+const ENTER: u32 = 23
 const MARK: u32 = 0xDC213C
 // The same as in package.blood; build.sh checks.
 const VERSION: str = "0.1.0"
@@ -61,6 +70,11 @@ const DO_SHARE: u32 = 0x100000
 const DO_ONLINE: u32 = 0x110000
 const DO_UNSHARE: u32 = 0x120000
 const DO_OFFER: u32 = 0x1C0000
+const DO_QUIT: u32 = 0x80000
+const DO_SCORES: u32 = 0x1D0000
+const DO_TITLE: u32 = 0x200000
+const DO_SETTINGS: u32 = 0x210000
+const DO_FIND: u32 = 0x240000
 
 /// The stage at which the chosen song can be played: see `Menu.stage`.
 const READY: u32 = 2
@@ -78,6 +92,8 @@ pub struct Settings {
     effects: f32 = 0.5
     nofail: bool = false
     auto: bool = false
+    // Music in the menus.
+    theme: bool = true
     level: u64 = 1
     song: str = "demo"
     // What others see.
@@ -87,15 +103,16 @@ pub struct Settings {
 
 /// A row of the setlist. `best` is the best percent on each level and `top` the
 /// best score, or -1.
-/// The house band's song is `fixed`: it can't be removed.
+/// The house band's songs are `fixed`: they can't be removed. `shared` songs were
+/// shared from here, and `known` ones the server has or needs no copy of.
 @derive(std.Json)
-pub struct Song { name: str, artist: str, best: Vec<i64>, top: Vec<f64> = [], fixed: bool = false, shared: bool = false }
+pub struct Song { name: str, artist: str, best: Vec<i64>, top: Vec<f64> = [], fixed: bool = false, shared: bool = false, known: bool = false }
 
 @derive(std.Json)
 pub struct Setlist { songs: Vec<Song>, at: u64 }
 
 /// Something the player can use, or read, and where it shows on the page.
-/// Tab passes over it if `skip`.
+/// Tab passes over it if `skip`. `text` is what a field holds, or where a link leads.
 @derive(std.Json)
 pub struct Control { id: u32, role: str, label: str, x: f32, y: f32, w: f32, h: f32, on: bool = false, off: bool = false, skip: bool = false, value: f32 = 0.0, low: f32 = 0.0, high: f32 = 0.0, step: f32 = 0.0, text: str = "" }
 
@@ -121,12 +138,17 @@ pub struct Menu {
     list_slack: f32 = 0.0
     list_top: f32 = 0.0
     list_end: f32 = 0.0
+    // How high the list may be, so that all else fits under it.
+    list_most: f32 = 270.0
     fling: f32 = 0.0
     fling_list: bool = false
     // The chosen song has no notes on the chosen level.
     hollow: bool = false
     details: bloody.details.Details
     net: bloody.online.Net
+    board: bloody.board.Board
+    found: bloody.find.Found
+    options_tall: f32 = 640.0
     // For the display and the results: see `bloody.boxes`.
     ready: bool = false
     corrected: bool = false
@@ -142,7 +164,7 @@ pub struct Menu {
 }
 
 pub fn Menu.new() -> Menu {
-    Menu { set: defaults(), list: Setlist { songs: [], at: 0 }, status: "", notice: "", widths: Vec.filled(196, 0.42), praise: "", say: "", controls: [], details: bloody.details.Details {}, net: bloody.online.Net.new() }
+    Menu { set: defaults(), list: Setlist { songs: [], at: 0 }, status: "", notice: "", widths: Vec.filled(196, 0.42), praise: "", say: "", controls: [], details: bloody.details.Details {}, net: bloody.online.Net.new(), board: bloody.board.Board.new(), found: bloody.find.Found.new() }
 }
 
 priv fn defaults() -> Settings {
@@ -232,6 +254,11 @@ pub fn Menu.press(mut m: Menu, id: u32) -> u32 {
     if id == ADD { return DO_ADD }
     if id == PLAY { return if m.phase == READY && !m.hollow { DO_PLAY } else { 0 } }
     if id == ONLINE { return DO_ONLINE }
+    if id == ENTER { return DO_QUIT }
+    if id == HOME { return DO_TITLE }
+    if id == SCORES { return DO_SCORES }
+    if id == SETTINGS { return DO_SETTINGS }
+    if id == FIND { return DO_FIND }
     if id == UNSHARE { return DO_UNSHARE }
     if id == SHARE || id == OFFER { return if m.phase != READY || m.hollow { 0 } else if id == SHARE { DO_SHARE } else { DO_OFFER } }
     if id == DETAILS { return if m.fixed() { 0 } else { DO_DETAILS } }
@@ -249,11 +276,12 @@ pub fn Menu.press(mut m: Menu, id: u32) -> u32 {
     else if id == STYLE || id == STYLE + 1 { m.choose_mode(id > STYLE) }
     else if id == NOFAIL { m.set.nofail = !m.set.nofail }
     else if id == AUTO { m.set.auto = !m.set.auto }
+    else if id == THEME { m.set.theme = !m.set.theme }
     else { return 0 }
     DO_SAVE
 }
 
-/// The chosen song is the house band's own.
+/// The chosen song is one of the house band's.
 pub fn Menu.fixed(m: Menu) -> bool { m.list.at >= m.list.songs.len() || m.list.songs[m.list.at].fixed }
 
 /// An arrow key on a difficulty or a style. Returns the control to focus.
@@ -446,20 +474,31 @@ pub fn Menu.show(mut m: Menu, mut p: bloody.draw.Pen, v: bloody.draw.View, c: bl
     p.label("Bloody Guitars", f.x, y + big / 2.0, big, BONE, .Gothic, .Left, f.w)
     m.offer(f, Control { id: HEADING, role: "heading", label: "Bloody Guitars", x: f.x, y: y, w: f.w, h: big })
     y += big + 10.0
-    let intro = "Add any MP3 and play it. Notes are carved from the music on your device; ${if m.net.server { "only songs you share are uploaded." } else { "nothing is uploaded." }}"
+    let intro = "Add any MP3 and play it. Notes are carved on your device; ${if m.net.server { "only what you share is uploaded." } else { "nothing is uploaded." }}"
     let tall = m.lines(mut p, intro, f.x, y, std.f32.min(f.w, 340.0), DIM)
     m.offer(f, Control { id: INTRO, role: "text", label: intro, x: f.x, y: y, w: f.w, h: tall })
     y += tall + 16.0
 
     let add = "Add songs"
     let drop = "or drop files anywhere"
-    p.slab(f.x, y, f.w, 56.0, 6.0, if m.hover == ADD { 0xFFFFFF } else { BONE })
+    let part = if m.net.server { f.w * 0.68 } else { f.w }
+    p.slab(f.x, y, part, 56.0, 6.0, if m.hover == ADD { 0xFFFFFF } else { BONE })
     let first = m.measure(add, 20.0, true)
-    let left = f.x + (f.w - first - 10.0 - m.measure(drop, 20.0, false)) / 2.0
+    let rest = m.measure(drop, 20.0, false)
+    let both = first + 10.0 + rest < part - 20.0
+    let left = f.x + (part - first - (if both { 10.0 + rest } else { 0.0 })) / 2.0
     p.label(add, left, y + 28.0, 20.0, INK, .Bold, .Left, 0.0)
-    p.label(drop, left + first + 10.0, y + 28.0, 20.0, INK, .Regular, .Left, 0.0)
-    m.offer(f, Control { id: ADD, role: "button", label: "$add $drop", x: f.x, y: y, w: f.w, h: 56.0 })
-    m.ring(mut p, ADD, f.x, y, f.w, 56.0)
+    if both { p.label(drop, left + first + 10.0, y + 28.0, 20.0, INK, .Regular, .Left, 0.0) }
+    m.offer(f, Control { id: ADD, role: "button", label: "$add $drop", x: f.x, y: y, w: part, h: 56.0 })
+    m.ring(mut p, ADD, f.x, y, part, 56.0)
+    if m.net.server {
+        let x = f.x + part + 4.0
+        let w = f.w - part - 4.0
+        p.slab(x, y, w, 56.0, 6.0, if m.hover == FIND { 0x651C22 } else { RUST })
+        p.label("Find songs", x + w / 2.0, y + 28.0, 20.0, BONE, .Bold, .Centre, w - 8.0)
+        m.offer(f, Control { id: FIND, role: "button", label: "Find songs that others shared", x: x, y: y, w: w, h: 56.0 })
+        m.ring(mut p, FIND, x, y, w, 56.0)
+    }
     y += 72.0
 
     if !m.notice.is_empty() {
@@ -478,6 +517,13 @@ pub fn Menu.show(mut m: Menu, mut p: bloody.draw.Pen, v: bloody.draw.View, c: bl
     p.rect(f.x, y + 34.0, under, 1.5, BONE)
     m.offer(f, Control { id: OPTIONS, role: "disclosure", label: name, on: m.open, x: f.x, y: y, w: under, h: 44.0 })
     m.ring(mut p, OPTIONS, f.x, y + 4.0, under, 36.0)
+    let home = "Main menu"
+    let long = m.measure(home, TEXT, true)
+    let x = f.x + f.w - long
+    p.label(home, x, y + 22.0, TEXT, if m.hover == HOME { 0xFFFFFF } else { BONE }, .Bold, .Left, 0.0)
+    p.rect(x, y + 34.0, long, 1.5, BONE)
+    m.offer(f, Control { id: HOME, role: "button", label: home, x: x, y: y, w: long, h: 44.0 })
+    m.ring(mut p, HOME, x, y + 4.0, long, 36.0)
     y += 44.0
     if m.open { y = m.show_options(mut p, f, y + 6.0) }
 
@@ -490,8 +536,19 @@ pub fn Menu.show(mut m: Menu, mut p: bloody.draw.Pen, v: bloody.draw.View, c: bl
     p.label("BLOOD", mark, foot + 10.0, 19.0, MARK, .Bold, .Left, 0.0)
     drop_of(mut p, mark - 10.0, foot + 9.0, 17.0)
     p.label("Made with", mark - 22.0, foot + 10.0, 15.0, DIM, .Regular, .Right, 0.0)
-    m.offer(f, Control { id: FOOT, role: "text", label: "$version. Made with Blood.", x: f.x, y: foot, w: f.w, h: 20.0 })
+    let made = mark - 22.0 - m.measure("Made with", 15.0, false)
+    m.offer(f, Control { id: FOOT, role: "text", label: version, x: f.x, y: foot, w: made - f.x, h: 20.0 })
+    m.offer(f, Control { id: MADE, role: "link", label: "Made with Blood", text: "https://blood-lang.org/", x: made, y: foot - 6.0, w: f.x + f.w - made, h: 32.0 })
+    if m.hover == MADE { p.rect(mark, foot + 20.0, f.x + f.w - mark, 1.5, MARK) }
+    m.ring(mut p, MADE, made - 4.0, foot - 6.0, f.x + f.w - made + 4.0, 32.0)
 
+    if !m.open {
+        let most = std.f32.clamp(v.h - (y + 52.0 + m.scroll - (m.list_end - m.list_top)), LEAST, LIST)
+        if (most - m.list_most).abs() > 0.5 {
+            m.list_most = most
+            m.fresh = false
+        }
+    }
     m.slack = std.f32.max(0.0, foot + 40.0 + m.scroll - v.h)
     thumb(mut p, wide - 7.0, head + 4.0, v.h - head - 8.0, m.scroll, m.slack)
     p.restore()
@@ -536,7 +593,7 @@ priv fn Menu.show_songs(mut m: Menu, mut p: bloody.draw.Pen, f: Frame, y: f32) -
     let count = m.list.songs.len()
     if count == 0 { return y }
     let all = count.to_f32() * (ROW + 4.0) - 4.0
-    let tall = std.f32.min(all, LIST)
+    let tall = std.f32.min(all, m.list_most)
     m.list_slack = all - tall
     if m.seek >= SONG {
         let at = ((m.seek - SONG) / 2).to_f32() * (ROW + 4.0)
@@ -609,22 +666,24 @@ priv fn Menu.show_pick(mut m: Menu, mut p: bloody.draw.Pen, f: Frame, y: f32, c:
     m.ring(mut p, PLAY, f.x, go, f.w, 56.0)
     let row = go + 64.0
     let third = (f.w - 8.0) / 3.0
-    m.tool(mut p, f, f.x, row, third, DETAILS, "Title, artist", "Change the title and artist", !m.fixed())
-    m.tool(mut p, f, f.x + third + 4.0, row, third, EDIT, "Edit notes", "Edit notes", ready)
-    m.tool(mut p, f, f.x + (third + 4.0) * 2.0, row, third, EXPORT, "Export", "Export this song to a file", ready)
+    let quarter = (f.w - 12.0) / 4.0
+    m.tool(mut p, f, f.x, row, quarter, SCORES, "Scores", "Leaderboard of this song", true)
+    m.tool(mut p, f, f.x + quarter + 4.0, row, quarter, DETAILS, "Title, artist", "Change the title and artist", !m.fixed())
+    m.tool(mut p, f, f.x + (quarter + 4.0) * 2.0, row, quarter, EDIT, "Edit notes", "Edit notes", ready)
+    m.tool(mut p, f, f.x + (quarter + 4.0) * 3.0, row, quarter, EXPORT, "Export", "Export this song to a file", ready)
     if !m.net.server { return row + 44.0 }
     let more = row + 48.0
     let half = (f.w - 4.0) / 2.0
     let shared = m.list.at < m.list.songs.len() && m.list.songs[m.list.at].shared
     if m.net.joined && m.net.room.host {
-        m.tool(mut p, f, f.x, more, half, OFFER, "Use in the room", "Use this song and difficulty in the room", play)
+        m.tool(mut p, f, f.x, more, half, OFFER, "Use in the room", "Use this song and difficulty in the room, which shares it publicly", play)
         m.tool(mut p, f, f.x + half + 4.0, more, half, ONLINE, "Back to the room", "Back to the room", true)
     } else if shared {
         m.tool(mut p, f, f.x, more, third, SHARE, "Copy link", "Copy the link to this song", play)
         m.tool(mut p, f, f.x + third + 4.0, more, third, UNSHARE, "Stop sharing", "Stop sharing this song", true)
         m.tool(mut p, f, f.x + (third + 4.0) * 2.0, more, third, ONLINE, if m.net.joined { "To the room" } else { "With others" }, if m.net.joined { "Back to the room" } else { "Play with others" }, true)
     } else {
-        m.tool(mut p, f, f.x, more, half, SHARE, "Share song", "Share this song", play)
+        m.tool(mut p, f, f.x, more, half, SHARE, "Share publicly", "Share this song publicly, for anyone to find and play", play)
         m.tool(mut p, f, f.x + half + 4.0, more, half, ONLINE, if m.net.joined { "Back to the room" } else { "Play with others" }, if m.net.joined { "Back to the room" } else { "Play with others" }, true)
     }
     more + 44.0
@@ -657,7 +716,7 @@ priv fn Menu.choice(mut m: Menu, mut p: bloody.draw.Pen, f: Frame, y: f32, id: u
     y + tall
 }
 
-priv fn Menu.show_options(mut m: Menu, mut p: bloody.draw.Pen, f: Frame, from: f32) -> f32 {
+fn Menu.show_options(mut m: Menu, mut p: bloody.draw.Pen, f: Frame, from: f32) -> f32 {
     let y = from
     p.label("Style", f.x, y + LINE / 2.0, TEXT, BONE, .Bold, .Left, 0.0)
     let strum = m.strums()
@@ -708,7 +767,9 @@ priv fn Menu.show_options(mut m: Menu, mut p: bloody.draw.Pen, f: Frame, from: f
     let nofail = m.set.nofail
     let auto = m.set.auto
     y = m.choice(mut p, f, y, NOFAIL, "No fail: play on at zero blood", nofail, false)
-    y = m.choice(mut p, f, y, AUTO, "Let the skeleton play (no score saved)", auto, false) + 14.0
+    y = m.choice(mut p, f, y, AUTO, "Let the skeleton play (no score saved)", auto, false)
+    let theme = m.set.theme
+    y = m.choice(mut p, f, y, THEME, "Music in the menus", theme, false) + 14.0
     let help = "Hit every bone-white skull in a run to earn rage. At half full, Space doubles your score. Esc pauses. Raise the offset if you keep hitting late."
     let tall = m.lines(mut p, help, f.x, y, f.w, DIM)
     m.offer(f, Control { id: HELP, role: "text", label: help, x: f.x, y: y, w: f.w, h: tall })

@@ -28,35 +28,80 @@ pub fn hex(bytes: [u8]) -> str {
 @derive(std.Json)
 struct About { v: u64, name: str, artist: str, ext: str, chart: u64 }
 
-/// Whether `body` is a song: "BLOODY1\n", a line of JSON, `chart` bytes, audio.
-pub fn looks_right(body: [u8]) -> bool {
+/// What people can search for. Everything shared is public.
+@derive(std.Json)
+pub struct Listed { id: str, name: str, artist: str, at: u64 }
+
+/// What `body` says it is, if it is a song: "BLOODY1\n", a line of JSON,
+/// `chart` bytes, audio.
+priv fn read_about(body: [u8]) -> Option<About> {
     let mark = "BLOODY1\n"
-    if body.len() < 64 { return false }
-    for i in 0..mark.len() { if body[i] != mark.byte(i) { return false } }
+    if body.len() < 64 { return .None }
+    for i in 0..mark.len() { if body[i] != mark.byte(i) { return .None } }
     let end = mark.len()
     while end < std.num.min(body.len(), 4096) && body[end] != 10 { end += 1 }
-    if end >= std.num.min(body.len(), 4096) { return false }
+    if end >= std.num.min(body.len(), 4096) { return .None }
     let words = std.text.from_utf8_lossy(body[mark.len()..end])
     let about: Option<About> = try std.json.decode<About>(words)
     let known: Vec<str> = ["mp3", "wav", "ogg", "flac", "m4a", "aac", "opus"]
-    if about is .Some(a) { a.v == 1 && !a.name.is_empty() && known.contains(a.ext) && a.chart % 4 == 0 && a.chart > 0 && a.chart < 40000000 && end + 1 + a.chart < body.len() } else { false }
+    if about is .Some(a) { if a.v == 1 && !a.name.is_empty() && known.contains(a.ext) && a.chart % 4 == 0 && a.chart > 0 && a.chart < 40000000 && end + 1 + a.chart < body.len() { return .Some(a) } }
+    .None
 }
 
-pub struct Shelf { dir: str, most: u64, used: u64 }
+pub fn looks_right(body: [u8]) -> bool { read_about(body).is_some() }
+
+priv fn listed(id: str, a: About, at: u64) -> Listed { Listed { id: id.clone(), name: bloody_server.rooms.tidy(a.name, 120), artist: bloody_server.rooms.tidy(a.artist, 120), at: at } }
+
+pub struct Shelf { dir: str, most: u64, used: u64, list: Vec<Listed> }
 
 /// Open the folder, and add up what is in it.
 pub fn open(dir: str, most: u64) -> Shelf needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(dir)?
     let used: u64 = 0
-    for f in std.sys.Fs.list(dir)? { if f.name.ends_with(".song") { used += std.sys.Fs.stat("$dir/${f.name}")?.len } }
-    Shelf { dir: dir.clone(), most: most, used: used }
+    let list: Vec<Listed> = []
+    for f in std.sys.Fs.list(dir)? {
+        if !f.name.ends_with(".song") { continue }
+        used += std.sys.Fs.stat("$dir/${f.name}")?.len
+        let id = f.name[0..f.name.len() - 5].clone()
+        // A small file says what the big one is, so that starting stays quick.
+        let short: Option<Vec<u8>> = try std.sys.Fs.read("$dir/$id.about")
+        let known: Option<Listed> = if short is .Some(b) { try std.json.decode<Listed>(std.text.from_utf8_lossy(b)) } else { .None }
+        if known is .Some(k) { list.push(k) }
+        else if read_about(std.sys.Fs.read("$dir/${f.name}")?) is .Some(a) {
+            let one = listed(id, a, 0)
+            std.sys.Fs.write_atomic("$dir/$id.about", std.bytes.of_str(std.json.encode(one)))?
+            list.push(one)
+        }
+    }
+    Shelf { dir: dir.clone(), most: most, used: used, list: list }
 }
 
 /// What came of a share: a new song with the key to remove it, one that was
 /// here before, or none for want of room.
 pub enum Kept { New { id: str, key: str }, Known { id: str }, Full }
 
-pub fn Shelf.keep(mut s: Shelf, body: [u8]) -> Kept needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+pub fn Shelf.has(s: Shelf, id: str) -> bool {
+    for l in s.list { if l.id == id { return true } }
+    false
+}
+
+/// The songs whose title or artist has every word of `words`, newest first.
+pub fn search(list: [Listed], words: str) -> Vec<Listed> {
+    let want = std.text.lower(words)
+    let order: Vec<u64> = []
+    for i in 0..list.len() {
+        let text = std.text.lower("${list[i].name} ${list[i].artist}")
+        let fits = true
+        for w in want.split(" ") { if !w.is_empty() && !text.contains(w) { fits = false } }
+        if fits { order.push(i) }
+    }
+    order.sort_by { a, b => if list[a].at != list[b].at { list[b].at.cmp(list[a].at) } else { b.cmp(a) } }
+    let out: Vec<Listed> = []
+    for i in order { if out.len() < 50 { out.push(Listed { id: list[i].id.clone(), name: list[i].name.clone(), artist: list[i].artist.clone(), at: list[i].at }) } }
+    out
+}
+
+pub fn Shelf.keep(mut s: Shelf, body: [u8], now: u64) -> Kept needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
     let sum = std.crypto.sha256(body)
     let id = hex(sum[0..16])
     if std.sys.Fs.exists("${s.dir}/$id.song")? { return .Known { id: id } }
@@ -64,7 +109,12 @@ pub fn Shelf.keep(mut s: Shelf, body: [u8]) -> Kept needs { std.sys.Fs, std.sys.
     let key = hex(std.sys.Random.bytes(16)?)
     // Each is written whole or not at all, the key first.
     std.sys.Fs.write_atomic("${s.dir}/$id.key", std.bytes.of_str(key))?
-    std.sys.Fs.write_atomic("${s.dir}/$id.song", body)?
+    if read_about(body) is .Some(a) {
+        let one = listed(id, a, now)
+        std.sys.Fs.write_atomic("${s.dir}/$id.about", std.bytes.of_str(std.json.encode(one)))?
+        std.sys.Fs.write_atomic("${s.dir}/$id.song", body)?
+        s.list.push(one)
+    }
     s.used += body.len()
     .New { id: id, key: key }
 }
@@ -82,6 +132,9 @@ pub fn Shelf.drop_song(mut s: Shelf, id: str, key: str) -> bool needs { std.sys.
     let size = std.sys.Fs.stat("${s.dir}/$id.song")?.len
     std.sys.Fs.remove("${s.dir}/$id.song")?
     std.sys.Fs.remove("${s.dir}/$id.key")?
+    if std.sys.Fs.exists("${s.dir}/$id.about")? { std.sys.Fs.remove("${s.dir}/$id.about")? }
+    s.list.retain { l => l.id != id }
+    bloody_server.scores.forget(s.dir, id)?
     s.used -= std.num.min(size, s.used)
     true
 }

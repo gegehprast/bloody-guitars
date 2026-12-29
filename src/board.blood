@@ -1,0 +1,135 @@
+namespace bloody.board
+
+// The leaderboard of one song and level: everyone's, from the server, or the
+// scores made on this device. The page brings the rows.
+
+const INK: u32 = 0x170507
+const SLAB: u32 = 0x25090C
+const RUST: u32 = 0x4A151A
+const BONE: u32 = 0xF3E3C6
+const DIM: u32 = 0xCDA893
+const BILE: u32 = 0xF2C230
+
+const LEVEL: u32 = 14
+const ALL: u32 = 18
+const HERE: u32 = 19
+const BEFORE: u32 = 29
+const AFTER: u32 = 35
+const POST: u32 = 36
+const TAKE: u32 = 37
+const LIST: u32 = 71
+const NAME: u32 = 52
+const TITLE: u32 = 70
+const BACK: u32 = 66
+
+// More for the page to do: see `bloody.menu.Menu.press`.
+const DO_LOAD: u32 = 0x1E0000
+const DO_POST: u32 = 0x1F0000
+const DO_BACK: u32 = 0x220000
+const DO_TAKE: u32 = 0x230000
+
+@derive(std.Json)
+pub struct Row { place: u64, name: str, score: u64, percent: u64, you: bool = false }
+
+/// What the page says. `offer` is a score just made that can be posted, or 0.
+@derive(std.Json)
+pub struct News { rows: Vec<Row>, note: str = "", offer: u64 = 0 }
+
+pub struct Board { at: u64 = 0, level: u64 = 1, all: bool = false, news: News }
+
+pub fn Board.new() -> Board { Board { news: News { rows: [] } } }
+
+pub fn press(mut m: bloody.menu.Menu, id: u32) -> u32 {
+    let count = m.list.songs.len()
+    if id == BACK { return DO_BACK }
+    if id == POST {
+        if bloody.details.tidy(m.set.name).is_empty() {
+            m.board.news.note = "Type a name first."
+            return 0
+        }
+        return DO_POST
+    }
+    if id == TAKE { return DO_TAKE }
+    if id >= LEVEL && id < LEVEL + 4 { m.board.level = (id - LEVEL).to_u64() }
+    else if id == ALL || id == HERE { m.board.all = id == ALL }
+    else if count > 0 && (id == BEFORE || id == AFTER) { m.board.at = (m.board.at + (if id == AFTER { 1 } else { count - 1 })) % count }
+    else { return 0 }
+    DO_LOAD
+}
+
+/// An arrow key on a choice. Returns the control to focus.
+pub fn turn(mut m: bloody.menu.Menu, id: u32, up: bool) -> u32 {
+    let next = if id >= LEVEL && id < LEVEL + 4 { LEVEL + (id - LEVEL + (if up { 1 } else { 3 })) % 4 } else if id == ALL { HERE } else if id == HERE { ALL } else { return id }
+    m.fresh = false
+    press(mut m, next)
+    next
+}
+
+priv fn choice(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, f: bloody.menu.Frame, x: f32, y: f32, w: f32, id: u32, text: str, on: bool) {
+    p.slab(x, y, w, 40.0, 6.0, if on { BONE } else if m.hover == id { 0x651C22 } else { RUST })
+    p.label(text, x + w / 2.0, y + 20.0, 18.0, if on { INK } else { BONE }, .Bold, .Centre, w - 4.0)
+    m.offer(f, bloody.menu.Control { id: id, role: "radio", label: text.clone(), on: on, x: x, y: y, w: w, h: 40.0 })
+    m.ring(mut p, id, x, y, w, 40.0)
+}
+
+pub fn show(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.View) {
+    let count = m.board.news.rows.len()
+    let wide = std.f32.min(420.0, v.w * 0.92) - 56.0
+    let lines = if m.board.news.note.is_empty() { [] } else { m.wrap(m.board.news.note, 18.0, wide) }
+    let offer = m.board.news.offer
+    let mine = false
+    for r in m.board.news.rows { if r.you && m.board.all { mine = true } }
+    // Room for a full board, so that the box keeps its size.
+    let list = std.f32.max(count.to_f32() * 34.0, 340.0 - (if offer > 0 { 152.0 } else { 0.0 }))
+    let tall = 56.0 + 54.0 + 60.0 + 50.0 + (if m.net.server { 50.0 } else { 0.0 }) + lines.len().to_f32() * 25.0 + list + 14.0 + (if offer > 0 { 152.0 } else { 0.0 }) + (if mine { 56.0 } else { 0.0 }) + 46.0
+    let (f, from) = bloody.boxes.open(mut p, mut m, v, tall)
+    let y = from
+    p.label("Leaderboard", f.x + f.w / 2.0, y + 20.0, 38.0, BONE, .Gothic, .Centre, f.w)
+    m.offer(f, bloody.menu.Control { id: TITLE, role: "heading", label: "Leaderboard", x: f.x, y: y, w: f.w, h: 40.0 })
+    y += 54.0
+    let (song, artist) = if m.board.at < m.list.songs.len() { (m.list.songs[m.board.at].name.clone(), m.list.songs[m.board.at].artist.clone()) } else { ("", "") }
+    m.tool(mut p, f, f.x, y, 44.0, BEFORE, "‹", "Song before", true)
+    m.tool(mut p, f, f.x + f.w - 44.0, y, 44.0, AFTER, "›", "Next song", true)
+    p.label(song, f.x + f.w / 2.0, y + 12.0, 20.0, BONE, .Bold, .Centre, f.w - 104.0)
+    p.label(artist, f.x + f.w / 2.0, y + 34.0, 16.0, DIM, .Regular, .Centre, f.w - 104.0)
+    y += 60.0
+    let names: Vec<str> = ["Easy", "Medium", "Hard", "Expert"]
+    let w = (f.w - 12.0) / 4.0
+    let level = m.board.level
+    for i in 0..4 { choice(mut p, mut m, f, f.x + i.to_f32() * (w + 4.0), y, w, LEVEL + i.to_u32(), names[i], level == i) }
+    y += 50.0
+    let all = m.board.all
+    if m.net.server {
+        let half = (f.w - 4.0) / 2.0
+        choice(mut p, mut m, f, f.x, y, half, ALL, "Everyone", all)
+        choice(mut p, mut m, f, f.x + half + 4.0, y, half, HERE, "This device", !all)
+        y += 50.0
+    }
+    let spoken = "$song, ${names[level]}. ${if all { "Everyone" } else { "This device" }}. ${m.board.news.note} "
+    let top = y
+    for line in lines {
+        p.label(line, f.x, y + 12.0, 18.0, BILE, .Regular, .Left, 0.0)
+        y += 25.0
+    }
+    for i in 0..count {
+        let r = m.board.news.rows[i]
+        let at = y + i.to_f32() * 34.0
+        p.slab(f.x, at, f.w, 30.0, 5.0, if r.you { 0x7C161C } else { SLAB })
+        p.label("${r.place}", f.x + 30.0, at + 15.0, 18.0, if r.place <= 3 { BILE } else { DIM }, .Bold, .Right, 0.0)
+        p.label(r.name, f.x + 42.0, at + 15.0, 18.0, BONE, .Bold, .Left, f.w - 192.0)
+        p.label("${r.percent}%", f.x + f.w - 96.0, at + 15.0, 16.0, DIM, .Regular, .Right, 0.0)
+        p.label(bloody.boxes.commas(r.score), f.x + f.w - 10.0, at + 15.0, 18.0, BONE, .Bold, .Right, 0.0)
+        spoken.push("${r.place}. ${r.name}, ${bloody.boxes.commas(r.score)} points, ${r.percent}%. ")
+    }
+    y += list + 14.0
+    m.offer(f, bloody.menu.Control { id: LIST, role: "text", label: spoken, x: f.x, y: top, w: f.w, h: y - top })
+    if offer > 0 {
+        let name = m.set.name.clone()
+        y = bloody.boxes.field(mut p, mut m, f, y, NAME, "Your name, as everyone will see it", name) + 4.0
+        y = bloody.boxes.button(mut p, mut m, f, y, POST, "Post ${bloody.boxes.commas(offer)} points", true)
+    }
+    if mine { y = bloody.boxes.button(mut p, mut m, f, y, TAKE, "Remove my score", false) }
+    bloody.boxes.button(mut p, mut m, f, y, BACK, "Back", false)
+    p.restore()
+    m.say = m.board.news.note.clone()
+}

@@ -1,0 +1,67 @@
+namespace bloody.board_tests
+
+priv fn game() -> bloody.round.Game {
+    let g = bloody.round.Game.new()
+    g.menu.setlist("{\"songs\":[{\"name\":\"One\",\"artist\":\"\",\"best\":[-1,-1,-1,-1]},{\"name\":\"Two\",\"artist\":\"B\",\"best\":[-1,-1,-1,-1],\"fixed\":true}],\"at\":0}")
+    g.menu.net.server = true
+    g
+}
+
+priv fn draw(mut g: bloody.round.Game, screen: u32, w: f32, h: f32) {
+    g.view = bloody.draw.view(screen, w, h)
+    g.screen = screen
+    g.menu.fresh = false
+    let pen = bloody.draw.Pen { out: [] }
+    for _ in 0..3 { bloody.draw.frame(mut pen, mut g, screen, 1.0, 0.016, false) }
+}
+
+priv fn find(g: bloody.round.Game, id: u32) -> str {
+    for c in g.menu.controls { if c.id == id { return c.label.clone() } }
+    ""
+}
+
+test "the new screens fit or scroll on every page size, and no controls overlap" {
+    let g = game()
+    let rows: Vec<bloody.board.Row> = [bloody.board.Row { place: i + 1, name: "Somebody with a long name", score: 123456 - i, percent: 90, you: i == 3 } for i in 0..10]
+    g.menu.board.news = bloody.board.News { rows: rows, note: "Hello", offer: 5000 }
+    g.menu.board.all = true
+    g.menu.found.news = bloody.find.News { songs: [bloody.find.Hit { name: "S$i", artist: "" } for i in 0..50] }
+    for size in [(1280.0f32, 760.0f32), (390.0, 800.0), (360.0, 560.0), (740.0, 340.0), (2560.0, 1080.0)] {
+        for screen in [8u32, 9, 10, 11] {
+            g.menu.turn_page()
+            draw(mut g, screen, size.0, size.1)
+            assert g.menu.controls.len() > 3
+            for c in g.menu.controls { assert c.x >= 0.0 && c.x + c.w <= size.0 && c.y >= 0.0 && c.y + c.h <= size.1 }
+            for i in 0..g.menu.controls.len() { for k in 0..i {
+                let a = g.menu.controls[i]
+                let b = g.menu.controls[k]
+                // What is out of view leaves a sliver at the edge.
+                if a.h <= 1.0 || b.h <= 1.0 { continue }
+                if a.role != "text" && a.role != "heading" && b.role != "text" && b.role != "heading" { assert a.x + a.w <= b.x + 0.1 || b.x + b.w <= a.x + 0.1 || a.y + a.h <= b.y + 0.1 || b.y + b.h <= a.y + 0.1 }
+            } }
+        }
+    }
+}
+
+test "the leaderboard turns to other songs and levels, and posts only with a name" {
+    let g = game()
+    draw(mut g, 9, 1280.0, 900.0)
+    assert bloody.boxes.press(mut g, 35) == 0x1E0000 && g.menu.board.at == 1
+    assert bloody.boxes.press(mut g, 35) == 0x1E0000 && g.menu.board.at == 0
+    assert bloody.boxes.press(mut g, 29) == 0x1E0000 && g.menu.board.at == 1
+    assert bloody.board.turn(mut g.menu, 14, false) == 17 && g.menu.board.level == 3
+    // The level chosen for playing stays as it was.
+    assert g.menu.set.level == 1
+    assert bloody.boxes.press(mut g, 36) == 0
+    g.menu.set.name = "Vlad"
+    assert bloody.boxes.press(mut g, 36) == 0x1F0000
+}
+
+test "without a server the main menu offers only what works" {
+    let g = game()
+    draw(mut g, 8, 1280.0, 760.0)
+    assert find(g, 23) == "Play" && find(g, 27) != "" && find(g, 45) != "" && find(g, 25) != "" && find(g, 26) != ""
+    g.menu.net.server = false
+    draw(mut g, 8, 1280.0, 760.0)
+    assert find(g, 23) == "Play" && find(g, 27) == "" && find(g, 45) == "" && find(g, 25) != ""
+}

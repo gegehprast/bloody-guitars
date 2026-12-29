@@ -4,13 +4,19 @@ A Guitar Hero style browser game written in [Blood](https://blood-lang.org/). It
 
 ## Play
 
-Open `web/index.html` in a browser. No server is needed, and songs never leave the device.
+Open `web/index.html` in a browser. No server is needed, and songs stay on the device unless you share them. Five songs by the house band are built in.
 
 - **Title, artist:** change what a song is called. The box opens by itself for a file that doesn't say.
 - **Edit notes:** change the notes of any level.
 - **Export:** saves a song with its notes, title and audio as one zip. To bring it back, here or in another browser, use **Add songs** or drop the zip on the page. No need to unpack it.
 
-With the server, you can also share a song by link, and play duels and free-for-alls.
+- **Scores:** the ten best scores on this device for each song and level.
+
+With the server, you can also:
+
+- **Share publicly:** anyone can then find the song with **Find songs**, or open it by link. Opening a room with your own song shares it too.
+- **Post a score** to the leaderboard for everyone. Built-in and shared songs have one, as long as their notes are unchanged.
+- **Play with others:** duels and free-for-alls.
 
 ## Build
 
@@ -41,6 +47,11 @@ Needs Blood 0.0.26, Clang and `wasm-ld`.
 3. Set `UPLOAD_PASSWORD` under **Environment**. Without it, anyone who finds the site can store files on it.
 4. Add a domain with container port 8080 and HTTPS on. Copying links by button needs HTTPS.
 
+### Look after it
+
+- **Take a song down:** delete the files that start with its id from `DATA_DIR`, then restart. The id is in its link.
+- **Take a score off:** edit the song's file in `DATA_DIR/scores`. No restart needed. The number at the end of the file name is the level, from 0 (Easy) to 3 (Expert).
+
 Run one copy only: rooms live in its memory, so a deploy or restart closes them. The machine needs an Intel Haswell, AMD Zen or newer processor, or arm64.
 
 ## Layout
@@ -49,18 +60,22 @@ For a full explanation, see [How Bloody Guitars works](docs/how-it-works.md).
 
 - `src/chart.blood`: audio samples to notes. Onsets, tempo, beats, pitch, then frets. Tune difficulty in `levels()`.
 - `src/fft.blood`: the Fourier transform behind it.
-- `src/band.blood`: synthesises the built-in song.
+- `src/band.blood`: the house band's instruments, and its first song.
+- `src/songs.blood`: its other songs, written as text.
 - `src/round.blood`: judging, scoring, blood, rage and holds.
 - `src/draw.blood`: all artwork, and how the guitarist (`dance`) and the crowd (`fans`) move, recorded as a list of canvas operations.
-- `src/menu.blood`: the menu: settings, setlist, layout and artwork.
+- `src/title.blood`: the main menu and the settings box.
+- `src/menu.blood`: the setlist, settings and layout, and what all screens share.
 - `src/boxes.blood`: the score display, pause box and results.
 - `src/details.blood`: the title and artist box.
 - `src/editor.blood`: the notes editor.
 - `src/export.blood`: writes and reads exported songs.
 - `src/online.blood`: rooms, as a player sees them.
+- `src/board.blood`: leaderboards.
+- `src/find.blood`: searching shared songs.
 - `src/web.blood`: the functions exported to the page.
 - `tests/`: one test file per module, run by `blood test`.
-- `server/`: the server, a package of its own. `rooms.blood` has the rules of a room, `songs.blood` keeps shared songs, `main.blood` answers requests.
+- `server/`: the server, a package of its own. `rooms.blood` has the rules of a room, `songs.blood` keeps and searches shared songs, `scores.blood` keeps leaderboards, `main.blood` answers requests.
 - `web/host.js`: what a browser only gives JavaScript: files, audio output, input events, storage, invisible controls for the keyboard and screen readers, and replaying the drawing list.
 
 The drawing codes in `Pen` (`src/draw.blood`) and `replay` (`web/host.js`) must stay in step.

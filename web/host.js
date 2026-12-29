@@ -4,8 +4,8 @@
 // audio output, input events, storage, and replaying Blood's drawing list on canvas.
 {
 const $ = id => document.getElementById(id);
-const DETAILS = 7, EDIT = 8, ONLINE = 45, YOUR_NAME = 52, CODE = 53, PASSWORD = 54, RESUME = 62, AGAIN = 65, NAME = 72, SEEK = 88; // control ids in ../src
-const SCREENS = { menu: 0, play: 1, paused: 2, results: 3, details: 4, edit: 5, room: 6, unlock: 7 }, LEAD = 3;
+const DETAILS = 7, EDIT = 8, ONLINE = 45, YOUR_NAME = 52, CODE = 53, PASSWORD = 54, RESUME = 62, AGAIN = 65, POST = 36, WORDS = 39, NAME = 72, SEEK = 88; // control ids in ../src
+const SCREENS = { menu: 0, play: 1, paused: 2, results: 3, details: 4, edit: 5, room: 6, unlock: 7, title: 8, scores: 9, settings: 10, find: 11 }, LEAD = 3;
 const calm = matchMedia('(prefers-reduced-motion: reduce)'), coarse = matchMedia('(pointer: coarse)');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -38,7 +38,8 @@ const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } ca
 // Blood owns the settings; `set` is this file's copy.
 let set;
 if (read('bg-settings')) tell(B.bg_menu_restore, JSON.stringify(read('bg-settings')));
-const save = () => { set = JSON.parse(ask(B.bg_menu_saved)); write('bg-settings', set); };
+const save = () => { set = JSON.parse(ask(B.bg_menu_saved)); write('bg-settings', set); if (audible) playTheme(); };
+let audible = false; // once everything below is there
 const bests = read('bg-bests', {});
 save();
 
@@ -46,7 +47,9 @@ save();
 const db = new Promise((ok, no) => { const r = indexedDB.open('bloody-guitars', 1); r.onupgradeneeded = () => r.result.createObjectStore('songs', { keyPath: 'id' }); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 db.catch(() => {});
 const store = (kind, fn) => db.then(d => new Promise((ok, no) => { const r = fn(d.transaction('songs', kind).objectStore('songs')); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }));
-let songs = [{ id: 'demo', name: 'Coffin Polish', artist: 'The house band', added: 0 }];
+// The house band's songs come first of all from Blood, which also plays them.
+let songs = JSON.parse(new TextDecoder().decode(new Uint8Array(B.memory.buffer, page, B.bg_house(page, ROOM * 4)))).map((s, i) => ({ ...s, added: 0, house: i }));
+const isHouse = s => s.house !== undefined;
 
 // Title and artist from an ID3v2 tag.
 function readTag(buf) {
@@ -107,8 +110,8 @@ function keepDetails() {
   if (name) current.name = name;
   current.artist = artist; changed(current); keepSong(current); quit();
 }
-// The house band's song is made afresh each time, so only its changed notes are kept.
-const keepSong = s => store('readwrite', o => s.id === 'demo' && !s.chart ? o.delete('demo') : o.put(s.id === 'demo' ? { id: s.id, chart: s.chart } : s)).catch(() => notice('unkept'));
+// The house band's songs are made afresh each time, so only changed notes are kept.
+const keepSong = s => store('readwrite', o => isHouse(s) && !s.chart ? o.delete(s.id) : o.put(isHouse(s) ? { id: s.id, chart: s.chart } : s)).catch(() => notice('unkept'));
 
 // ---------- choosing and analysing ----------
 let current = null, job = 0, buffer = null, asPlain = false;
@@ -121,9 +124,9 @@ onmessage = ({ data }) => {
   const { e, lend, view } = openBlood(data.wasm);
   let left, right, samples = data.samples;
   if (!samples) {
-    const n = e.bg_demo_length(), l = lend(n), r = lend(n);
+    const n = e.bg_demo_length(data.house), l = lend(n), r = lend(n);
     view(l, n).fill(0); view(r, n).fill(0);
-    e.bg_demo(l, n, r, n);
+    e.bg_demo(data.house, l, n, r, n);
     left = view(l, n).slice(); right = view(r, n).slice(); samples = left.map((v, i) => (v + right[i]) / 2);
   }
   const p = lend(samples.length || 1); view(p, samples.length).set(samples);
@@ -137,17 +140,17 @@ onmessage = ({ data }) => {
   });
 }
 
-// `plain` asks for the house band's song with its own notes, for a room.
+const heard = made => { const a = new AudioBuffer({ numberOfChannels: 2, length: made.left.length, sampleRate: 44100 }); a.copyToChannel(made.left, 0); a.copyToChannel(made.right, 1); return a; };
+// `plain` asks for a house band's song with its own notes, for a room.
 async function choose(id, plain = false) {
   const song = songs.find(s => s.id === id) || songs.find(s => s.id === 'demo'), mine = ++job;
   current = song; asPlain = plain && !!song.chart; tell(B.bg_menu_song, song.id); save();
   buffer = null; listSongs(); B.bg_menu_stage(game, STAGE.reading);
   try {
     let audio, made;
-    if (song.id === 'demo') {
-      made = await inWorker({ rate: 44100 });
-      audio = new AudioBuffer({ numberOfChannels: 2, length: made.left.length, sampleRate: 44100 });
-      audio.copyToChannel(made.left, 0); audio.copyToChannel(made.right, 1);
+    if (isHouse(song)) {
+      made = await inWorker({ rate: 44100, house: song.house });
+      audio = heard(made);
     } else {
       audio = await new OfflineAudioContext(2, 1, 44100).decodeAudioData(await song.file.arrayBuffer());
       if (mine !== job) return;
@@ -166,7 +169,7 @@ async function choose(id, plain = false) {
   } catch (err) {
     if (mine !== job) return;
     console.error(err);
-    if (song.id === 'demo') { B.bg_menu_stage(game, STAGE.failed); return; }
+    if (isHouse(song)) { B.bg_menu_stage(game, STAGE.failed); return; }
     if (screen === 'details') show('menu');
     // Unplayable, so keep it out of the setlist.
     songs = songs.filter(s => s !== song); store('readwrite', s => s.delete(song.id)).catch(() => {});
@@ -175,9 +178,11 @@ async function choose(id, plain = false) {
 }
 
 // The setlist as Blood shows it: newest first, the house band last.
-const row = () => songs.sort((a, b) => b.added - a.added);
+const row = () => songs.sort((a, b) => b.added - a.added || (a.house ?? 0) - (b.house ?? 0));
+// The name of a song's leaderboard on the server: only songs everyone can have, with the notes everyone has.
+const boardOf = s => isHouse(s) ? s.chart ? '' : s.id : s.shared || '';
 function listSongs() {
-  const list = row().map(s => { const b = [0, 1, 2, 3].map(i => bests[s.id + ':' + i]); return { name: s.name, artist: s.artist, best: b.map(x => x?.percent ?? -1), top: b.map(x => x?.score ?? -1), fixed: s.id === 'demo', shared: !!s.shared && !!s.key }; });
+  const list = row().map(s => { const b = [0, 1, 2, 3].map(i => bests[s.id + ':' + i]); return { name: s.name, artist: s.artist, best: b.map(x => x?.percent ?? -1), top: b.map(x => x?.score ?? -1), fixed: isHouse(s), shared: !!s.shared && !!s.key, known: !!boardOf(s) }; });
   tell(B.bg_menu_setlist, JSON.stringify({ songs: list, at: Math.max(0, songs.indexOf(current)) }));
 }
 function removeSong(s) {
@@ -187,7 +192,7 @@ function removeSong(s) {
 $('file').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
 addEventListener('dragover', e => { e.preventDefault(); B.bg_menu_drop(game, screen === 'menu'); });
 addEventListener('dragleave', e => { if (!e.relatedTarget) B.bg_menu_drop(game, false); });
-addEventListener('drop', e => { e.preventDefault(); B.bg_menu_drop(game, false); if (screen === 'menu') addFiles([...e.dataTransfer.files]); });
+addEventListener('drop', e => { e.preventDefault(); B.bg_menu_drop(game, false); if (screen === 'title' || screen === 'find') show('menu'); if (screen === 'menu') addFiles([...e.dataTransfer.files]); });
 
 // ---------- controls ----------
 // Blood draws every screen and says what can be used where. Each control gets
@@ -200,9 +205,10 @@ function syncControls() {
   if (said.textContent !== say) said.textContent = say;
   let at = over.firstElementChild;
   for (const c of items) {
-    const tag = { slider: 'input', field: 'input', heading: 'h1', text: 'p' }[c.role] || 'button';
+    const tag = { slider: 'input', field: 'input', heading: 'h1', text: 'p', link: 'a' }[c.role] || 'button';
     let e = old.get(String(c.id)); old.delete(String(c.id));
     if (!e) { e = document.createElement(tag); e.dataset.id = c.id; if (tag === 'input') { e.type = c.role === 'field' ? 'text' : 'range'; e.maxLength = 80; e.autocomplete = 'off'; } if (c.role === 'radio' || c.role === 'checkbox') e.setAttribute('role', c.role); }
+    if (tag === 'a') { e.href = c.text; e.target = '_blank'; e.rel = 'noopener'; }
     if (e === at) at = at.nextElementSibling; else over.insertBefore(e, at);
     Object.assign(e.style, { left: c.x + 'px', top: c.y + 'px', width: c.w + 'px', height: c.h + 'px' });
     if (c.role === 'field') { if (e.value !== c.text) e.value = c.text; if (c.id === PASSWORD) e.style.webkitTextSecurity = 'disc'; e.setAttribute('aria-label', c.label); }
@@ -219,19 +225,20 @@ function syncControls() {
 function act(what) {
   const song = row()[what & 0xffff];
   [, () => $('file').click(), startRound, save, () => choose(song.id), () => removeSong(song), pause, resume, quit, goRage, askDetails, openEditor, exportSong, listen, afresh, keepDetails,
-    shareSong, openRoom, unshare, () => enter(true), () => enter(false), join, sendNow, copyInvite, null, leaveRoom, null, unlock, useInRoom][what >>> 16]?.();
+    shareSong, openRoom, unshare, () => enter(true), () => enter(false), join, sendNow, copyInvite, null, leaveRoom, null, unlock, useInRoom,
+    openScores, loadBoard, postScore, () => show('title'), () => openBox('settings'), back, takeScore, openFind, () => fetchFound(what & 0xffff)][what >>> 16]?.();
 }
-over.onclick = e => { const id = idOf(e); if (!id || drag?.moved || e.target.type === 'text') return; act(B.bg_use(game, id)); if (screen === 'edit' && e.detail) e.target.blur(); };
+over.onclick = e => { const id = idOf(e); if (drag?.moved) { e.preventDefault(); return; } if (!id || e.target.type === 'text') return; act(B.bg_use(game, id)); if (screen === 'edit' && e.detail) e.target.blur(); };
 over.oninput = e => {
-  if (e.target.type === 'text') { tell(B.bg_field, e.target.value, idOf(e)); if (idOf(e) === YOUR_NAME) save(); }
+  if (e.target.type === 'text') { tell(B.bg_field, e.target.value, idOf(e)); if (idOf(e) === YOUR_NAME) save(); if (idOf(e) === WORDS) search(e.target.value, 250); }
   else if (idOf(e) === SEEK) { stopListening(); B.bg_edit_seek(game, +e.target.value); }
   else { B.bg_menu_slide(game, idOf(e), +e.target.value); save(); }
 };
 over.onkeydown = e => {
-  if (e.target.type === 'text' && e.code === 'Enter' && !e.isComposing) { e.preventDefault(); over.querySelector(`[data-id="${{ [YOUR_NAME]: 55, [CODE]: 57, [PASSWORD]: 79 }[idOf(e)] || 74}"]`)?.click(); return; }
+  if (e.target.type === 'text' && e.code === 'Enter' && !e.isComposing) { e.preventDefault(); over.querySelector(`[data-id="${{ [YOUR_NAME]: screen === 'scores' ? POST : 55, [WORDS]: WORDS, [CODE]: 57, [PASSWORD]: 79 }[idOf(e)] || 74}"]`)?.click(); return; }
   const up = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: 0, ArrowUp: 0 }[e.code];
   if (up === undefined || e.target.getAttribute('role') !== 'radio') return;
-  e.preventDefault(); const next = B.bg_menu_turn(game, idOf(e), up); if (screen !== 'edit') save(); syncControls(); over.querySelector(`[data-id="${next}"]`)?.focus();
+  e.preventDefault(); const next = B.bg_menu_turn(game, idOf(e), up); if (screen === 'scores') loadBoard(); else if (screen !== 'edit') save(); syncControls(); over.querySelector(`[data-id="${next}"]`)?.focus();
 };
 over.onpointerover = e => B.bg_hover(game, e.pointerType === 'mouse' ? idOf(e) : 0);
 over.onpointerleave = () => B.bg_hover(game, 0);
@@ -282,8 +289,29 @@ function dull() { // a miss briefly buries the band
 }
 
 // ---------- the round ----------
-let screen = 'menu', live = false, ended = false, resuming = 0;
-function show(name) { screen = name; document.body.dataset.screen = name; layout(); }
+let screen = 'title', live = false, ended = false, resuming = 0;
+// `home` is the menu to go back to; `behind` is the screen a box was opened from.
+let home = 'title', behind = 'title';
+function show(name) { screen = name; if (name === 'title' || name === 'menu') home = name; document.body.dataset.screen = name; layout(); playTheme(); }
+function openBox(name) { behind = screen; document.activeElement?.blur(); show(name); }
+function back() { const from = screen; show(behind); wanted = behind === 'results' ? AGAIN : { scores: 25, settings: 26, find: 27 }[from]; }
+
+// ---------- music in the menus ----------
+const THEME = 'basement', QUIET = ['title', 'menu', 'details', 'scores', 'settings', 'find'];
+let theme = null, themeAudio = null, touched = false;
+// Browsers allow sound only once the page has been used.
+for (const type of ['pointerup', 'keydown']) addEventListener(type, () => { if (!touched) { touched = true; playTheme(); } }, true);
+function playTheme() {
+  const on = touched && set.theme && set.music > 0 && QUIET.includes(screen) && behind !== 'results' && !live && !document.hidden;
+  if (!on) { if (theme) { const { from, gain } = theme, t = ac.currentTime; gain.gain.cancelScheduledValues(t); gain.gain.setTargetAtTime(0, t, 0.12); from.stop(t + 0.8); theme = null; } return; }
+  openAudio(); if (ac.state !== 'running') ac.resume();
+  if (theme) { theme.gain.gain.setTargetAtTime(set.music * 0.5, ac.currentTime, 0.1); return; }
+  if (!themeAudio) { themeAudio = inWorker({ rate: 44100, house: songs.find(s => s.id === THEME).house }).then(heard); themeAudio.then(a => { themeAudio = a; playTheme(); }, () => {}); return; }
+  if (themeAudio instanceof Promise) return;
+  const from = ac.createBufferSource(), gain = ac.createGain(); from.buffer = themeAudio; from.loop = true;
+  gain.gain.setValueAtTime(0, ac.currentTime); gain.gain.setTargetAtTime(set.music * 0.5, ac.currentTime, 0.5);
+  from.connect(gain).connect(ac.destination); from.start(); theme = { from, gain };
+}
 
 // With others, the round begins after `wait` seconds, for everyone at once.
 function startRound(wait) {
@@ -292,7 +320,7 @@ function startRound(wait) {
   if (!online && asPlain) { const id = current.id; choose(id).then(() => { if (buffer && !asPlain && screen === 'menu') startRound(); }); return; }
   openAudio(); ac.resume(); stopSource(); document.activeElement?.blur();
   sendDevice(); B.bg_net_begin(game, online); B.bg_start(game); together = online;
-  live = true; ended = false; resuming = 0;
+  live = true; ended = false; resuming = 0; pending = null; behind = 'menu';
   source = ac.createBufferSource(); source.buffer = buffer; source.connect(muffle);
   musicGain.gain.cancelScheduledValues(0); musicGain.gain.value = set.music;
   muffle.frequency.cancelScheduledValues(0); muffle.frequency.value = 20000;
@@ -307,7 +335,7 @@ function pause() { if (screen !== 'play' || ended) return; resuming = 0; if (!to
 function resume() { if (screen !== 'paused') return; document.activeElement?.blur(); for (let l = 0; l < 5; l++) B.bg_release(game, l); show('play'); if (!together) resuming = performance.now() + 1500; }
 function quit() {
   if (together && live && (screen === 'play' || screen === 'paused')) { B.bg_net_quit(game); sendNow(); stopSource(); live = false; B.bg_quit(game); openRoom(); return; }
-  const from = screen; stopListening(); keepNotes(); stopSource(); ac?.resume(); live = false; B.bg_quit(game); show('menu'); listSongs(); wanted = { details: DETAILS, edit: EDIT, room: ONLINE, unlock: ONLINE }[from] || 0; }
+  const from = screen; stopListening(); keepNotes(); stopSource(); ac?.resume(); live = false; B.bg_quit(game); behind = 'menu'; show(from === 'room' || from === 'unlock' ? home : 'menu'); listSongs(); wanted = { details: DETAILS, edit: EDIT, room: ONLINE, unlock: ONLINE }[from] || 0; }
 
 // Blood decides what happened; this makes it audible.
 function react() {
@@ -324,8 +352,76 @@ function react() {
 
 function finish() {
   stopSource(); const best = ask(B.bg_finish);
-  if (best) { const { level, score, percent } = JSON.parse(best); bests[current.id + ':' + level] = { score, percent }; write('bg-bests', bests); }
+  if (best) { const made = JSON.parse(best); if (made.best) { bests[current.id + ':' + made.level] = { score: made.score, percent: made.percent }; write('bg-bests', bests); } noteScore(made); }
   show('results'); wanted = AGAIN;
+}
+
+// ---------- leaderboards ----------
+// Every score stays on this device. One goes to the server only when the player posts it.
+const scores = read('bg-scores', {});
+let pending = null, asked = 0;
+function dropScores(song, level) { const k = song.id + ':' + level; delete bests[k]; delete scores[k]; write('bg-bests', bests); write('bg-scores', scores); }
+function noteScore({ level, score, percent, streak, nofail }) {
+  const k = current.id + ':' + level, list = scores[k] || [], mine = { name: set.name.trim() || 'You', score, percent, at: Date.now() };
+  scores[k] = [...list, mine].sort((a, b) => b.score - a.score).slice(0, 10); write('bg-scores', scores);
+  pending = { id: current.id, board: asPlain ? '' : boardOf(current), level, score, percent, streak, nofail, at: mine.at };
+}
+// A secret that lets the server know this player again.
+function player() { let key = read('bg-player', ''); if (!key) { key = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join(''); write('bg-player', key); } return key; }
+function openScores() {
+  const song = current || songs[0], level = pending && pending.id === song.id ? pending.level : set.level;
+  tell(B.bg_board, '{"rows":[]}'); B.bg_board_open(game, Math.max(0, row().indexOf(song)), level, !!served); openBox('scores'); loadBoard();
+}
+async function loadBoard(method = 'GET') {
+  const mine = ++asked, n = B.bg_board_at(game), song = row()[n & 0xffff], level = n >>> 16 & 3, all = !!(n >>> 20); if (!song) return;
+  const news = { rows: [], note: '', offer: 0 }, done = () => { if (mine === asked) tell(B.bg_board, JSON.stringify(news)); };
+  const fresh = pending && pending.id === song.id && pending.level === level ? pending : null;
+  if (!all) {
+    const k = song.id + ':' + level, list = [...scores[k] || []], best = bests[k];
+    if (best && !(list[0]?.score >= best.score)) list.unshift({ name: set.name.trim() || 'You', ...best }); // from before there were leaderboards
+    news.rows = list.slice(0, 10).map((s, i) => ({ place: i + 1, name: s.name, score: s.score, percent: s.percent, you: !!fresh && s.at === fresh.at }));
+    if (!list.length) news.note = 'No scores yet.';
+    done(); return;
+  }
+  const board = boardOf(song);
+  if (!board) { news.note = isHouse(song) ? "You changed this song's notes, so its scores stay on this device." : 'Share this song publicly to give it a leaderboard for everyone.'; done(); return; }
+  if (method === 'GET') { news.note = 'Loading…'; done(); news.note = ''; }
+  const body = method === 'POST' ? JSON.stringify({ name: set.name, score: fresh.score, percent: fresh.percent, streak: fresh.streak }) : undefined;
+  const answer = await fetch(`/api/scores/${board}/${level}`, { method, headers: { 'X-Player': player(), ...body && { 'Content-Type': 'application/json' } }, body, signal: AbortSignal.timeout(8000) }).catch(() => null);
+  const got = answer?.ok ? await answer.json().catch(() => null) : null;
+  if (!got) news.note = answer?.status === 404 ? 'This song is no longer shared.' : answer?.status === 400 ? 'The server did not take that score.' : 'Could not reach the server. Try again.';
+  else {
+    news.rows = got.rows;
+    if (method === 'POST') pending = null;
+    if (!got.rows.length) news.note = 'No scores yet.';
+  }
+  if (fresh && pending && fresh.board === board && answer?.status !== 404) {
+    if (fresh.nofail) news.note = 'Scores with No fail on stay on this device.';
+    else if (!(got?.rows.find(r => r.you)?.score >= fresh.score)) news.offer = fresh.score;
+  }
+  done();
+}
+const postScore = () => { if (pending) loadBoard('POST'); }, takeScore = () => loadBoard('DELETE');
+
+// ---------- finding shared songs ----------
+let found = [], looking = 0, lookTimer = 0;
+const showFound = note => tell(B.bg_found, JSON.stringify({ songs: found.map(s => ({ name: s.name, artist: s.artist, have: songs.some(o => o.shared === s.id) })), note }));
+function openFind() { openBox('find'); wanted = WORDS; showFound(''); search(over.querySelector(`[data-id="${WORDS}"]`)?.value ?? lastWords, 0); }
+let lastWords = '';
+function search(words, after) {
+  lastWords = words; clearTimeout(lookTimer); const mine = ++looking;
+  lookTimer = setTimeout(async () => {
+    const answer = await fetch('/api/songs?q=' + encodeURIComponent(words), { signal: AbortSignal.timeout(8000) }).catch(() => null), got = answer?.ok ? await answer.json().catch(() => null) : null;
+    if (mine !== looking) return;
+    found = got?.songs || [];
+    showFound(!got ? 'Could not reach the server. Try again.' : found.length ? words.trim() ? '' : 'The newest first.' : words.trim() ? 'Nothing found.' : 'Nobody has shared a song yet.');
+  }, after);
+}
+async function fetchFound(i) {
+  const it = found[i]; if (!it) return;
+  const mine = ++looking; showFound('Fetching the song…');
+  try { const song = await fetchSong(it.id); if (mine !== looking || screen !== 'find') { listSongs(); return; } notice('none'); show('menu'); choose(song.id); }
+  catch (err) { if (mine === looking) showFound(err.message); }
 }
 
 // ---------- the notes editor ----------
@@ -350,13 +446,12 @@ function keepNotes() {
   const levels = B.bg_edit_touched(game); if (!levels) return;
   let n = B.bg_chart(game, 0, 0); const p = blood.lend(n); n = B.bg_chart(game, p, n);
   current.chart = blood.view(p, n).slice(); B.blood_free(p, n * 4);
-  for (let l = 0; l < 4; l++) if (levels >> l & 1) delete bests[current.id + ':' + l];
-  write('bg-bests', bests); changed(current); keepSong(current);
+  for (let l = 0; l < 4; l++) if (levels >> l & 1) dropScores(current, l); changed(current); keepSong(current);
 }
 async function afresh() {
   stopListening(); B.bg_edit_touched(game); const song = current, at = B.bg_edit_at(game);
-  delete song.chart; changed(song); for (let l = 0; l < 4; l++) delete bests[song.id + ':' + l];
-  write('bg-bests', bests); keepSong(song); await choose(song.id);
+  delete song.chart; changed(song); for (let l = 0; l < 4; l++) dropScores(song, l);
+  keepSong(song); await choose(song.id);
   if (current === song && buffer && screen === 'edit') { B.bg_edit_open(game); B.bg_edit_seek(game, at); }
 }
 function editFrame(ms) {
@@ -454,7 +549,7 @@ async function upload(song, say) {
 async function uploading(work) { try { await work(); } catch (err) { if (err !== 'password') throw err; afterUnlock = work; note(sessionStorage.getItem('bg-password') ? 'That is not the password.' : ''); show('unlock'); wanted = PASSWORD; } }
 function unlock() { sessionStorage.setItem('bg-password', over.querySelector(`[data-id="${PASSWORD}"]`)?.value || ''); const work = afterUnlock; afterUnlock = null; note(''); show(room ? 'room' : 'menu'); if (work) uploading(work); }
 async function copy(link, say) { try { await navigator.clipboard.writeText(link); say('Link copied: ' + link); } catch { say(link); } }
-const shareSong = () => uploading(async () => { const id = await upload(current, words); if (id) await copy(`${location.origin}/?song=${id}`, words); });
+const shareSong = () => uploading(async () => { const id = await upload(current, words); if (id) await copy(`${location.origin}/?song=${id}`, text => words('Anyone can now find and play this song. ' + text)); });
 async function unshare() {
   const song = current, answer = await fetch('/api/songs/' + song.shared, { method: 'DELETE', headers: { 'X-Key': song.key } }).catch(() => null);
   if (!answer?.ok && answer?.status !== 404) { words('Could not reach the server. Try again.'); return; }
@@ -473,12 +568,13 @@ async function fetchSong(id) {
   songs.push(song); keepSong(song); return song;
 }
 
-const isRoomSong = () => room && (room.song === 'demo' ? current?.id === 'demo' && (asPlain || !current.chart) : !!room.song && current?.shared === room.song);
+const houseSong = id => songs.find(s => isHouse(s) && s.id === id);
+const isRoomSong = () => room && (houseSong(room.song) ? current?.id === room.song && (asPlain || !current.chart) : !!room.song && current?.shared === room.song);
 // Get the room's song ready, whatever was chosen here meanwhile.
 async function readySong() {
   const id = room?.song; if (!id || isRoomSong() || roomSong === id) return;
   roomSong = id;
-  try { const song = id === 'demo' ? songs.find(s => s.id === 'demo') : await fetchSong(id); if (room?.song === id && (screen === 'room' || screen === 'results')) await choose(song.id, id === 'demo'); }
+  try { const song = houseSong(id) || await fetchSong(id); if (room?.song === id && (screen === 'room' || screen === 'results')) await choose(song.id, isHouse(song)); }
   catch (err) { note(err.message); await new Promise(r => setTimeout(r, 4000)); }
   if (roomSong === id) roomSong = '';
 }
@@ -495,7 +591,7 @@ const join = () => sit('/' + (over.querySelector(`[data-id="${CODE}"]`)?.value |
 // The host's song and level for the room.
 const useInRoom = () => uploading(async () => {
   if (screen !== 'room') show('room');
-  const song = current, id = song.id === 'demo' && !song.chart ? 'demo' : await upload(song, note);
+  const song = current, id = isHouse(song) && !song.chart ? song.id : await upload(song, note);
   if (id) { tell(B.bg_net_offer, JSON.stringify({ song: id, title: song.name, artist: song.artist })); sendNow(); }
 });
 function settle(text) {
@@ -532,7 +628,7 @@ async function meetServer() {
   served = hello; B.bg_net_server(game);
   const link = new URLSearchParams(location.search), song = link.get('song'), code = link.get('room'), old = JSON.parse(sessionStorage.getItem('bg-room') || 'null');
   if (song || code) history.replaceState(null, '', location.pathname);
-  if (song && /^[0-9a-f]{32}$/.test(song)) { words('Fetching the song…'); try { const s = await fetchSong(song); notice('none'); choose(s.id); } catch (err) { words(err.message); } }
+  if (song && /^[0-9a-f]{32}$/.test(song)) { show('menu'); words('Fetching the song…'); try { const s = await fetchSong(song); notice('none'); choose(s.id); } catch (err) { words(err.message); } }
   if (code) { tell(B.bg_field, code, CODE); openRoom(); wanted = set.name ? 57 : YOUR_NAME; }
   else if (old) { const back = await call('/' + old.code, { seat: old.seat }).catch(() => null); if (back?.ok) { seat = old.seat; settle(await back.text()); openRoom(); } else sessionStorage.removeItem('bg-room'); }
 }
@@ -545,7 +641,10 @@ function strum(ms) { if (playing() && set.mode === 'strum') { B.bg_strum(game, s
 function goRage() { if (playing()) B.bg_rage(game); }
 
 addEventListener('keydown', e => {
-  if (screen === 'menu' && tell(B.bg_menu_bind, e.code)) { e.preventDefault(); save(); return; }
+  if ((screen === 'menu' || screen === 'settings') && tell(B.bg_menu_bind, e.code)) { e.preventDefault(); save(); return; }
+  if (e.code === 'Escape' && ['scores', 'settings', 'find'].includes(screen)) { back(); return; }
+  if (e.code === 'Escape' && screen === 'menu') { show('title'); return; }
+  if (e.code === 'Enter' && screen === 'title' && !e.repeat && !idOf(e)) { e.preventDefault(); show('menu'); return; }
   if (e.code === 'Escape' && ['details', 'edit', 'room', 'unlock'].includes(screen)) { quit(); return; }
   if (screen === 'edit') { editKey(e); return; }
   if (e.code === 'Escape') { if (screen === 'play') pause(); else if (screen === 'paused') resume(); return; }
@@ -559,7 +658,7 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => { const lane = set.keys[set.mode].indexOf(e.code); if (lane >= 0) release(lane); });
 addEventListener('blur', () => { if (!together) pause(); stopListening(); });
-document.addEventListener('visibilitychange', () => { if (document.hidden) { if (!together) pause(); stopListening(); keepNotes(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { if (!together) pause(); stopListening(); keepNotes(); } playTheme(); });
 
 const touches = new Map(), canvas = $('stage');
 let gripping = null;
@@ -666,8 +765,8 @@ function frame(ms) {
 }
 
 addEventListener('resize', layout);
-sendDevice(); listSongs(); sendLetters(); layout(); requestAnimationFrame(frame);
+document.body.dataset.screen = screen; audible = true; sendDevice(); listSongs(); sendLetters(); layout(); requestAnimationFrame(frame);
 // Canvas text doesn't load fonts by itself.
 Promise.all(['500 18px "Barlow Condensed"', '700 18px "Barlow Condensed"', '18px "New Rocker"'].map(f => document.fonts.load(f))).catch(() => {}).then(sendLetters);
-store('readonly', s => s.getAll()).then(all => { const own = all.find(s => s.id === 'demo'); if (own) songs[0].chart = own.chart; songs = songs.concat(all.filter(s => !songs.some(o => o.id === s.id))); }).catch(() => {}).finally(() => { if (!current) choose(set.song); meetServer(); });
+store('readonly', s => s.getAll()).then(all => { for (const own of all) { const s = houseSong(own.id); if (s) s.chart = own.chart; } songs = songs.concat(all.filter(s => !songs.some(o => o.id === s.id))); }).catch(() => {}).finally(() => { if (!current) choose(set.song); meetServer(); });
 }

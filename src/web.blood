@@ -18,10 +18,14 @@ pub fn analyse(samples: [f32], rate: f32, mut out: [f32]) -> u32 {
 }
 
 @export("bg_demo_length")
-pub fn demo_length() -> u32 { bloody.band.length().to_u32() }
+pub fn demo_length(which: u32) -> u32 { bloody.songs.length(which.to_u64()).to_u32() }
 
 @export("bg_demo")
-pub fn demo(mut left: [f32], mut right: [f32]) { bloody.band.play(mut left, mut right) }
+pub fn demo(which: u32, mut left: [f32], mut right: [f32]) { bloody.songs.play(which.to_u64(), mut left, mut right) }
+
+/// The house band's songs, as JSON: [{"id","name","artist"}].
+@export("bg_house")
+pub fn house(mut out: [u8]) -> u32 { write(std.json.encode(bloody.songs.titles()), mut out) }
 
 // ---------- on the page ----------
 
@@ -118,7 +122,7 @@ pub fn events(h: u64) -> u32 {
     }
 }
 
-/// Close a finished round. Writes a new best score as JSON, or nothing.
+/// Close a finished round. Writes its score as JSON, see `bloody.boxes.Record`, or nothing.
 @export("bg_finish")
 pub fn finish(h: u64, mut out: [u8]) -> u32 {
     let words: str = std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
@@ -176,7 +180,7 @@ pub fn menu_saved(h: u64, mut out: [u8]) -> u32 {
     write(words, mut out)
 }
 
-/// JSON: {"songs":[{"name","artist","best","top","fixed"}],"at"}.
+/// JSON: {"songs":[{"name","artist","best","top","fixed","shared","known"}],"at"}.
 @export("bg_menu_setlist")
 pub fn menu_setlist(h: u64, text: [u8]) {
     let words = std.text.from_utf8_lossy(text)
@@ -215,12 +219,14 @@ pub fn menu_letters(h: u64, widths: [f32]) {
 /// 11 edit notes, 12 export, 13 listen or stop in the editor, 14 carve the notes
 /// afresh, 15 keep the title and artist, 16 share the song, 17 the room, 18 stop
 /// sharing, 19 open a duel, 20 a free-for-all, 21 join, 22 send news now, 23 copy
-/// the invite, 25 leave, 27 go on with the password, 28 use the song in the room.
+/// the invite, 25 leave, 27 go on with the password, 28 use the song in the room,
+/// 29 open the leaderboard, 30 load it, 31 post the score, 32 the main menu, 33 the
+/// settings, 34 back, 35 take the player's score off, 36 search, 37 fetch a find.
 @export("bg_use")
 pub fn use_control(h: u64, id: u32) -> u32 { std.hot.with_box_mut(h) { mut g: bloody.round.Game => bloody.boxes.press(mut g, id) } }
 
 @export("bg_menu_turn")
-pub fn menu_turn(h: u64, id: u32, up: bool) -> u32 { std.hot.with_box_mut(h) { mut g: bloody.round.Game => if g.screen == 5 { g.editor.turn(g.chart, id, up) } else { g.menu.turn(id, up) } } }
+pub fn menu_turn(h: u64, id: u32, up: bool) -> u32 { std.hot.with_box_mut(h) { mut g: bloody.round.Game => if g.screen == 5 { g.editor.turn(g.chart, id, up) } else if g.screen == 9 { bloody.board.turn(mut g.menu, id, up) } else { g.menu.turn(id, up) } } }
 
 @export("bg_menu_slide")
 pub fn menu_slide(h: u64, id: u32, value: f32) { std.hot.with_box_mut(h) { mut g: bloody.round.Game => g.menu.slide(id, value) } }
@@ -286,6 +292,7 @@ pub fn field(h: u64, id: u32, text: [u8]) {
     let words = std.text.from_utf8_lossy(text)
     std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
         match id {
+            39 => g.menu.found.words = words.clone(),
             52 => g.menu.set.name = words.clone(),
             53 => g.menu.net.code = bloody.online.code(words),
             54 => g.menu.net.password = words.clone(),
@@ -459,6 +466,45 @@ pub fn inflate(bytes: [u8], mut out: [u8]) -> bool {
     if all.len() != out.len() { return false }
     for i in 0..all.len() { out[i] = all[i] }
     true
+}
+
+// ---------- leaderboards and search ----------
+
+/// Turn to a song of the setlist, a level, and everyone's scores or this device's.
+@export("bg_board_open")
+pub fn board_open(h: u64, at: u32, level: u32, all: bool) {
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        g.menu.board.at = at.to_u64()
+        g.menu.board.level = std.num.min(level, 3).to_u64()
+        g.menu.board.all = all
+        g.menu.fresh = false
+    }
+}
+
+/// What it is turned to: the song, plus the level times 65536, plus 1048576 for everyone's.
+@export("bg_board_at")
+pub fn board_at(h: u64) -> u32 { std.hot.with_box(h) { g: bloody.round.Game => g.menu.board.at.to_u32() | (g.menu.board.level.to_u32() << 16) | (if g.menu.board.all { 0x100000 } else { 0 }) } }
+
+/// Its rows, as JSON: see `bloody.board.News`.
+@export("bg_board")
+pub fn board(h: u64, text: [u8]) {
+    let words = std.text.from_utf8_lossy(text)
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        let given: Option<bloody.board.News> = try std.json.decode<bloody.board.News>(words)
+        if given is .Some(n) { g.menu.board.news = n }
+        g.menu.fresh = false
+    }
+}
+
+/// The songs a search found, as JSON: see `bloody.find.News`.
+@export("bg_found")
+pub fn found(h: u64, text: [u8]) {
+    let words = std.text.from_utf8_lossy(text)
+    std.hot.with_box_mut(h) { mut g: bloody.round.Game =>
+        let given: Option<bloody.find.News> = try std.json.decode<bloody.find.News>(words)
+        if given is .Some(n) { g.menu.found.news = n }
+        g.menu.fresh = false
+    }
 }
 
 // ---------- playing with others ----------

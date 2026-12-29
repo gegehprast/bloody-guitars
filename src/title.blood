@@ -1,0 +1,69 @@
+namespace bloody.title
+
+// The main menu, and the box with the settings.
+
+const BONE: u32 = 0xF3E3C6
+
+const PLAY: u32 = 23
+const SCORES: u32 = 25
+const OPTIONS: u32 = 26
+const FIND: u32 = 27
+const ONLINE: u32 = 45
+const TITLE: u32 = 70
+const BACK: u32 = 66
+
+/// Where the name stands, and the buttons under it.
+@derive(Copy)
+struct Plan { mid: f32, wide: f32, size: f32, name: f32, from: f32 }
+
+priv fn plan(v: bloody.draw.View, rows: f32) -> Plan {
+    let tall = 56.0 + rows * 54.0
+    if v.narrow {
+        let size = std.f32.min(v.w * 0.145, 84.0)
+        return Plan { mid: v.w / 2.0, wide: std.f32.min(v.w - 32.0, 420.0), size: size, name: v.h * 0.09 + size * 0.6, from: std.f32.min(v.h - tall - 24.0, v.h * 0.68) }
+    }
+    // The name takes two lines beside the guitarist.
+    let size = std.f32.clamp(std.f32.min(v.w * 0.13, (v.h - tall - 70.0) / 2.0), 40.0, 170.0)
+    let top = (v.h - tall - 30.0 - size * 1.9) / 2.0
+    Plan { mid: v.w * 0.27, wide: std.f32.min(420.0, v.w * 0.44), size: size, name: top + size * 0.5, from: top + size * 1.9 + 30.0 }
+}
+
+pub fn show(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.View, dt: f32) {
+    m.begin(dt)
+    let at = plan(v, if m.net.server { 2.0 } else { 1.0 })
+    let all = bloody.menu.Frame { x: at.mid - at.wide / 2.0, w: at.wide, top: 0.0, end: v.h }
+    if v.narrow { p.words("Bloody Guitars", at.mid, at.name, at.size, BONE) } else {
+        p.words("Bloody", at.mid, at.name, at.size, BONE)
+        p.words("Guitars", at.mid, at.name + at.size * 0.95, at.size, BONE)
+    }
+    m.offer(all, bloody.menu.Control { id: TITLE, role: "heading", label: "Bloody Guitars", x: all.x, y: at.name - at.size * 0.5, w: all.w, h: at.size })
+    let y = bloody.boxes.button(mut p, mut m, all, at.from, PLAY, "Play", true) - 2.0
+    let half = (at.wide - 8.0) / 2.0
+    let right = all.x + half + 8.0
+    if m.net.server {
+        m.tool(mut p, all, all.x, y, half, FIND, "Find songs", "Find songs that others shared", true)
+        m.tool(mut p, all, right, y, half, ONLINE, if m.net.joined { "Back to the room" } else { "Play with others" }, if m.net.joined { "Back to the room" } else { "Play with others" }, true)
+        y += 52.0
+    }
+    m.tool(mut p, all, all.x, y, half, SCORES, "Leaderboards", "Leaderboards", true)
+    m.tool(mut p, all, right, y, half, OPTIONS, "Settings", "Settings", true)
+    m.say = m.notice.clone()
+    m.finish_frame(all)
+}
+
+pub fn settings(mut p: bloody.draw.Pen, mut m: bloody.menu.Menu, v: bloody.draw.View) {
+    // The options measure themselves, so the box takes the height they had last time.
+    let had = m.options_tall
+    let (f, from) = bloody.boxes.open(mut p, mut m, v, had + 170.0)
+    p.label("Settings", f.x + f.w / 2.0, from + 20.0, 38.0, BONE, .Gothic, .Centre, f.w)
+    m.offer(f, bloody.menu.Control { id: TITLE, role: "heading", label: "Settings", x: f.x, y: from, w: f.w, h: 40.0 })
+    let y = m.show_options(mut p, f, from + 58.0)
+    bloody.boxes.button(mut p, mut m, f, y + 16.0, BACK, "Back", false)
+    p.restore()
+    m.say = ""
+    let tall = y - from - 58.0
+    if (tall - had).abs() > 0.5 {
+        m.options_tall = tall
+        m.fresh = false
+    }
+}

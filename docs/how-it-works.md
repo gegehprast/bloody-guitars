@@ -111,9 +111,13 @@ The page saves a changed chart with its song, and the song is no longer analysed
 
 A zip can come from anyone, so nothing in it is trusted. The game checks that every part lies inside the file and that the notes make sense before it uses them. You can unpack a zip, edit `song.json` and pack it again.
 
-## The built-in song
+## The built-in songs
 
-"Coffin Polish" isn't a recording. `src/band.blood` creates it when the page loads: guitars from saw waves pushed through distortion, drums from falling tones and bursts of noise. The game then analyses it like any other song.
+"Coffin Polish" isn't a recording. `src/band.blood` creates it when you choose it: guitars from saw waves pushed through distortion, drums from falling tones and bursts of noise. The game then analyses it like any other song.
+
+The other four songs were written for this game and live as text in `src/songs.blood`. A bar is a line such as `0:2 3:1 -:1`: the root for two steps, a note three semitones above for one, and a rest. Drums are a letter for each step, `x` for a stroke. `Lullaby for the Basement` also plays in the menus.
+
+The charts are carved from the sound, as for any MP3. So changing a tune changes its notes, and its old leaderboard scores no longer compare.
 
 ## How the two halves talk
 
@@ -137,20 +141,22 @@ On each frame while you play, the page calls `bg_tick`, `bg_events` and `bg_fram
 
 ## What is saved
 
-Everything stays in the browser, except songs you share. Added songs go in IndexedDB. Settings and best scores go in local storage. Blood writes the settings as JSON and reads them back. Charts aren't saved unless you changed them or got them from someone: they are made again each time a song is chosen. Autoplay and failed rounds don't count as best scores.
+Everything stays in the browser, except songs you share. Added songs go in IndexedDB. Settings and best scores go in local storage. Blood writes the settings as JSON and reads them back. Charts aren't saved unless you changed them or got them from someone: they are made again each time a song is chosen. The ten best scores of each song and level are kept too. Autoplay and failed rounds don't count.
 
 ## The server
 
 `server/` is a second Blood program. It gives out the game's files, keeps shared songs, and runs rooms. The page asks for `/api/hello` when it opens. Without an answer, it hides everything that needs the server.
 
-**Shared songs.** The page sends one file with the title, the notes and the audio. The server names it by a hash of its content, so sharing the same song twice keeps one copy. Whoever shared it first gets a secret key, and only that key can remove it. The page checks the notes it receives before using them.
+**Shared songs.** The page sends one file with the title, the notes and the audio. The server names it by a hash of its content, so sharing the same song twice keeps one copy. Whoever shared it first gets a secret key, and only that key can remove it. The page checks the notes it receives before using them. Every shared song is public: a search looks for each word in the titles and artists, newest songs first.
+
+**Leaderboards.** A score stays on the device until the player posts it. The server keeps the best hundred for each song and level, one for each player. Each browser makes up a secret, which lets it replace or remove its own score; the server stores only a hash of it. Scores only compare on the same notes, so a song with changed notes has no shared leaderboard, and scores made with No fail aren't taken.
 
 **Rooms.** Everyone plays on their own device with their own clock, so a slow connection never affects timing. About three times a second, each page sends its score, blood and finished chains, and the answer is the state of the whole room. To begin a round, the server tells everyone how long to wait.
 
 - In a **duel**, each finished zig, zag or zig-zag strikes the other player and costs them 7% blood. The round ends when someone bleeds out or leaves, or both finish.
 - In a **free-for-all**, up to eight play for the best score. Someone who bled out ranks below everyone who didn't.
 
-A player who is silent for 10 seconds no longer holds up the round, and after 90 seconds loses their seat. Rooms live in memory, so a restart closes them. The server believes the scores it is sent, so a determined cheat could fake one.
+A player who is silent for 10 seconds no longer holds up the round, and after 90 seconds loses their seat. Rooms live in memory, so a restart closes them. The server believes the scores it is sent, in rooms and on leaderboards, so a determined cheat could fake one.
 
 ## Changing the game
 
@@ -162,7 +168,8 @@ A player who is silent for 10 seconds no longer holds up the round, and after 90
 | The skeleton's moves | `dance` and `guitarist` in `src/draw.blood` |
 | Which notes are joined into zig-zags | `find_chains` in `src/round.blood` |
 | The string lights | `string_light` in `src/draw.blood`, `Round.shimmer` in `src/round.blood` |
-| The built-in song | `src/band.blood` |
+| The built-in songs | `src/songs.blood`; the first one is in `src/band.blood` |
+| The main menu and its music | `src/title.blood`; `THEME` in `web/host.js` |
 | The menu | `src/menu.blood` |
 | The rules of a room | `server/src/rooms.blood` |
 | How much lightning hurts | `Round.wound` in `src/round.blood` |

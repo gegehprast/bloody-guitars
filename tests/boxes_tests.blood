@@ -44,10 +44,11 @@ test "only a better score is a record" {
     let first: f64 = 0.0
     if bloody.boxes.finish(mut g) is .Some(r) {
         first = r.score
-        assert r.level == 1 && r.percent == 100
+        assert r.level == 1 && r.percent == 100 && r.best
     }
     assert first > 0.0 && g.menu.praise == "New best score"
-    assert bloody.boxes.finish(mut g) is .None
+    // The same again is no record, but it still counts for the leaderboard.
+    if bloody.boxes.finish(mut g) is .Some(r) { assert !r.best && r.score == first } else { assert false }
     assert g.menu.praise == "Best ${bloody.boxes.commas(first.to_u64())}"
     assert g.menu.list.songs[0].best[1] == 100
 }

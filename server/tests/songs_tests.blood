@@ -15,3 +15,19 @@ test "only songs are taken" {
     assert !bloody_server.songs.looks_right(std.bytes.of_str("BLOODY1\n"))
     assert !bloody_server.songs.is_id("../../../../../../etc/passwd0000") && bloody_server.songs.is_id("0123456789abcdef0123456789abcdef")
 }
+
+priv fn one(id: str, name: str, artist: str, at: u64) -> bloody_server.songs.Listed { bloody_server.songs.Listed { id: id.clone(), name: name.clone(), artist: artist.clone(), at: at } }
+
+priv fn ids(r: Vec<bloody_server.songs.Listed>) -> str {
+    let out = ""
+    for l in r { out.push(l.id) }
+    out
+}
+
+test "a search finds every word in the title or artist, newest first" {
+    let list: Vec<bloody_server.songs.Listed> = [one("1", "Tést Song", "Someone", 5), one("2", "Another song", "Tester", 9), one("3", "Quiet", "Nobody", 7)]
+    assert ids(bloody_server.songs.search(list, "")) == "231"
+    assert ids(bloody_server.songs.search(list, " SONG  ")) == "21"
+    assert ids(bloody_server.songs.search(list, "one TÉST")) == "1"
+    assert bloody_server.songs.search(list, "missing").is_empty()
+}

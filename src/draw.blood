@@ -79,7 +79,7 @@ fn Pen.shape(mut p: Pen, points: [(f32, f32)], color: u32) {
 
 // ---------- layout ----------
 
-/// Where everything stands. Screen 0 is the menu, any other the stage.
+/// Where everything stands. Screen 0 is the setlist, 8 the main menu, any other the stage.
 @derive(Copy)
 pub struct View { menu: bool, narrow: bool, w: f32, h: f32, left: f32, cx: f32, moon: f32, r: f32, size: f32, half: f32, near: f32, horizon: f32 }
 
@@ -90,6 +90,10 @@ pub fn view(screen: u32, w: f32, h: f32) -> View {
         let tall = if narrow { h * 0.32 } else { h }
         let r = std.f32.min((w - left) * 0.42, tall * 0.34)
         return View { menu: true, narrow: narrow, w: w, h: h, left: left, cx: left + (w - left) / 2.0, moon: tall * 0.46, r: r, size: r * 2.1, half: 0.0, near: 0.0, horizon: 0.0 }
+    }
+    if screen == 8 {
+        let r = if narrow { std.f32.min(w * 0.38, h * 0.18) } else { std.f32.min(w * 0.23, h * 0.33) }
+        return View { menu: true, narrow: narrow, w: w, h: h, left: 0.0, cx: if narrow { w / 2.0 } else { w * 0.71 }, moon: h * (if narrow { 0.38 } else { 0.45 }), r: r, size: r * 2.1, half: 0.0, near: 0.0, horizon: 0.0 }
     }
     let r = std.f32.min(h * 0.17, w * 0.3)
     View { menu: false, narrow: narrow, w: w, h: h, left: 0.0, cx: w / 2.0, moon: h * 0.21, r: r, size: r * 1.55, half: std.f32.min(w * 0.47, h * 0.46), near: h * 0.85, horizon: h * 0.2 }
@@ -807,7 +811,11 @@ pub fn frame(mut p: Pen, mut g: bloody.round.Game, screen: u32, clock: f32, dt: 
     let pose = dance(mut g, clock, if screen == 2 { 0.0 } else { dt })
     p.layer(0, 0.0, 0.0)
     guitarist(mut p, v.cx, v.moon + v.r * 1.06, v.size, pose)
-    if !(v.menu && v.narrow) { fans(mut p, mut g, clock) }
+    if screen == 8 || !(v.menu && v.narrow) { fans(mut p, mut g, clock) }
+    if screen == 8 {
+        bloody.title.show(mut p, mut g.menu, v, dt)
+        return
+    }
     if v.menu {
         g.menu.show(mut p, v, g.chart, dt)
         return

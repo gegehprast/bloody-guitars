@@ -1,0 +1,90 @@
+namespace bloody_server.scores
+
+// Leaderboards: one file for each song and level, best score first. A player is
+// known by a secret their browser keeps; only its hash is stored, and never
+// given out. The scores are what the pages say, so a determined cheat can lie.
+
+/// The house band's songs, which every page has: see src/songs.blood of the game.
+const HOUSE: [str; 5] = ["demo", "ribs", "waltz", "basement", "morgue"]
+/// Kept for each song and level.
+const MOST: u64 = 100
+/// Sent to a page, besides the player's own.
+const SHOWN: u64 = 10
+
+@derive(std.Json)
+pub struct Score { name: str, score: u64, percent: u64, streak: u64, who: str }
+
+@derive(std.Json)
+pub struct Table { scores: Vec<Score> }
+
+/// What a page sends.
+@derive(std.Json)
+pub struct Claim { name: str, score: u64, percent: u64, streak: u64 }
+
+@derive(std.Json)
+pub struct Line { place: u64, name: str, score: u64, percent: u64, you: bool }
+
+@derive(std.Json)
+pub struct Answer { rows: Vec<Line>, count: u64 }
+
+pub fn is_house(id: str) -> bool {
+    for h in HOUSE { if id == h { return true } }
+    false
+}
+
+/// How a player's secret is written down. Empty if it isn't one.
+pub fn who(secret: str) -> str {
+    if !bloody_server.songs.is_id(secret) { return "" }
+    let sum = std.crypto.sha256(std.bytes.of_str(secret))
+    bloody_server.songs.hex(sum[0..16])
+}
+
+/// Add a claim, unless it makes no sense or the player has done better.
+/// False if it makes no sense.
+pub fn Table.add(mut t: Table, c: Claim, who: str) -> bool {
+    let name = bloody_server.rooms.tidy(c.name, 40)
+    if name.is_empty() || who.is_empty() || c.score == 0 || c.score > 10000000 || c.percent > 100 || c.streak > 100000 { return false }
+    for s in t.scores { if s.who == who && s.score >= c.score { return true } }
+    t.drop_of(who)
+    let at: u64 = 0
+    // Whoever was first keeps the place when scores are equal.
+    while at < t.scores.len() && t.scores[at].score >= c.score { at += 1 }
+    let one = Score { name: name, score: c.score, percent: c.percent, streak: c.streak, who: who.clone() }
+    let _ = try t.scores.insert(at, one)
+    t.scores.truncate(MOST)
+    true
+}
+
+pub fn Table.drop_of(mut t: Table, who: str) { t.scores.retain { s => s.who != who } }
+
+/// The best, and the player's own place if it is further down.
+pub fn Table.answer(t: Table, who: str) -> Answer {
+    let rows: Vec<Line> = []
+    for i in 0..t.scores.len() {
+        let you = !who.is_empty() && t.scores[i].who == who
+        if i < SHOWN || you { rows.push(Line { place: i + 1, name: t.scores[i].name.clone(), score: t.scores[i].score, percent: t.scores[i].percent, you: you }) }
+    }
+    Answer { rows: rows, count: t.scores.len() }
+}
+
+priv fn path(dir: str, song: str, level: str) -> str { "$dir/scores/$song-$level.json" }
+
+/// Read each time, so the owner can take out a line by editing the file.
+pub fn load(dir: str, song: str, level: str) -> Table needs { std.sys.Fs } {
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path(dir, song, level))
+    if bytes is .Some(b) {
+        let t: Option<Table> = try std.json.decode<Table>(std.text.from_utf8_lossy(b))
+        if t is .Some(table) { return table }
+    }
+    Table { scores: [] }
+}
+
+pub fn save(dir: str, song: str, level: str, t: Table) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$dir/scores")?
+    std.sys.Fs.write_atomic(path(dir, song, level), std.bytes.of_str(std.json.encode(t)))?
+}
+
+/// A song that is no longer shared takes its leaderboards along.
+pub fn forget(dir: str, song: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for level in ["0", "1", "2", "3"] { if std.sys.Fs.exists(path(dir, song, level))? { std.sys.Fs.remove(path(dir, song, level))? } }
+}

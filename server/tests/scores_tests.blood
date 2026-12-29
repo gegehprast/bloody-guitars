@@ -1,0 +1,32 @@
+namespace bloody_server.scores_tests
+
+priv fn claim(name: str, score: u64) -> bloody_server.scores.Claim { bloody_server.scores.Claim { name: name.clone(), score: score, percent: 90, streak: 5 } }
+
+test "scores stand in order, one for each player, and only a better one replaces" {
+    let t = bloody_server.scores.Table { scores: [] }
+    assert t.add(claim("A", 100), "a") && t.add(claim("B", 300), "b") && t.add(claim("C", 200), "c") && t.add(claim("D", 200), "d")
+    assert t.add(claim("A", 50), "a")
+    let r = t.answer("a")
+    assert r.count == 4 && r.rows[0].name == "B" && r.rows[1].name == "C" && r.rows[2].name == "D" && r.rows[3].score == 100 && r.rows[3].you
+    t.add(claim("A2", 400), "a")
+    assert t.answer("a").rows[0].name == "A2" && t.answer("").count == 4
+    t.drop_of("a")
+    assert t.answer("a").count == 3
+}
+
+test "a board keeps a hundred, and shows ten and the player's own" {
+    let t = bloody_server.scores.Table { scores: [] }
+    for i in 1..131 { t.add(claim("P$i", i * 10), "w$i") }
+    let r = t.answer("w40")
+    assert r.count == 100 && r.rows.len() == 11
+    assert r.rows[0].score == 1300 && r.rows[10].you && r.rows[10].place == 91
+    assert t.answer("w5").rows.len() == 10
+}
+
+test "nonsense is refused" {
+    let t = bloody_server.scores.Table { scores: [] }
+    assert !t.add(claim("  ", 100), "a") && !t.add(claim("A", 0), "a") && !t.add(claim("A", 99999999), "a") && !t.add(claim("A", 9), "")
+    assert !t.add(bloody_server.scores.Claim { percent: 101, ..claim("A", 9) }, "a")
+    assert bloody_server.scores.who("short").is_empty() && bloody_server.scores.who("0123456789abcdef0123456789abcdef").len() == 32
+    assert bloody_server.scores.is_house("demo") && !bloody_server.scores.is_house("../demo")
+}

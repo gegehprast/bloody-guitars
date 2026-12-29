@@ -11,6 +11,10 @@ const SONG: u32 = 5
 const UNSHARE: u32 = 6
 const OPEN: u32 = 7
 const ROOM: u32 = 8
+const SEARCH: u32 = 9
+const SCORES: u32 = 10
+const POST: u32 = 11
+const WITHDRAW: u32 = 12
 
 const MB: u64 = 1048576
 
@@ -26,6 +30,9 @@ priv fn kind_of(name: str) -> str {
 
 @derive(std.Json)
 struct Shared { id: str, key: str }
+
+@derive(std.Json)
+struct Results { songs: Vec<bloody_server.songs.Listed> }
 
 @derive(std.Json)
 struct Hello { ok: bool, locked: bool, most: u64 }
@@ -47,6 +54,10 @@ layer Site(setup: view Setup, move shelf: bloody_server.songs.Shelf): http.App n
         b.add_with_plan(.Post, "/api/songs", SHARE, .Buffer { max_bytes: .Some(setup.song_mb * MB) })?
         b.add_with_plan(.Get, "/api/songs/{id}", SONG, .Discard)?
         b.add_with_plan(.Delete, "/api/songs/{id}", UNSHARE, .Discard)?
+        b.add_with_plan(.Get, "/api/songs", SEARCH, .Discard)?
+        b.add_with_plan(.Get, "/api/scores/{song}/{level}", SCORES, .Discard)?
+        b.add_with_plan(.Post, "/api/scores/{song}/{level}", POST, .Buffer { max_bytes: .Some(1024) })?
+        b.add_with_plan(.Delete, "/api/scores/{song}/{level}", WITHDRAW, .Discard)?
         b.add_with_plan(.Post, "/api/rooms", OPEN, .Buffer { max_bytes: .Some(4096) })?
         b.add_with_plan(.Post, "/api/rooms/{code}", ROOM, .Buffer { max_bytes: .Some(4096) })?
     }
@@ -65,7 +76,7 @@ layer Site(setup: view Setup, move shelf: bloody_server.songs.Shelf): http.App n
                 if !bloody_server.songs.looks_right(req.body_bytes()) { return wrong(400, "not a song") }
                 std.sync.Shared.with_mutex(shelf_box, { mut s =>
                     try {
-                        match s.keep(req.body_bytes())? {
+                        match s.keep(req.body_bytes(), std.sys.Clock.now() / 1000000000)? {
                             .New { id, key } => json(201, std.json.encode(Shared { id: id, key: key })),
                             .Known { id } => json(200, std.json.encode(Shared { id: id, key: "" })),
                             .Full => wrong(507, "full"),
@@ -81,6 +92,30 @@ layer Site(setup: view Setup, move shelf: bloody_server.songs.Shelf): http.App n
                 let key = req.header("X-Key") ?? ""
                 std.sync.Shared.with_mutex(shelf_box, { mut s =>
                     try { if s.drop_song(first, key)? { json(200, "{}") } else { wrong(403, "key") } } catch { std.NotFound { .. } => wrong(404, "no such song"), _ => wrong(500, "storage") }
+                })
+            }
+            9 => {
+                let words = std.url.query_param(std.text.from_utf8_lossy(req.query()), "q") ?? ""
+                std.sync.Shared.with_mutex(shelf_box, { mut s => json(200, std.json.encode(Results { songs: bloody_server.songs.search(s.list, words) })) })
+            }
+            10 | 11 | 12 => {
+                let level = req.param(1) ?? ""
+                let who = bloody_server.scores.who(req.header("X-Player") ?? "")
+                let claim: Option<bloody_server.scores.Claim> = if req.route_id == POST { try std.json.decode<bloody_server.scores.Claim>(std.text.from_utf8_lossy(req.body_bytes())) } else { .None }
+                let kind = req.route_id
+                // The shelf's lock also keeps two claims from crossing.
+                std.sync.Shared.with_mutex(shelf_box, { mut s =>
+                    if (level != "0" && level != "1" && level != "2" && level != "3") || !(bloody_server.scores.is_house(first) || s.has(first)) { return wrong(404, "no such song") }
+                    let table = bloody_server.scores.load(s.dir, first, level)
+                    if kind == POST {
+                        let good = false
+                        if claim is .Some(c) { good = table.add(c, who) }
+                        if !good { return wrong(400, "not a score") }
+                    } else if kind == WITHDRAW { table.drop_of(who) }
+                    try {
+                        if kind != SCORES { bloody_server.scores.save(s.dir, first, level, table)? }
+                        json(200, std.json.encode(table.answer(who)))
+                    } catch { _ => wrong(500, "storage") }
                 })
             }
             _ => {

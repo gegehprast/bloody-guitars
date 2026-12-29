@@ -98,7 +98,7 @@ test "focus scrolls a control into view" {
 
 test "the version stands at the bottom, or after everything on a low window" {
     let tall = opened(1280.0, 1300.0)
-    assert named(tall, 22) == "Version 0.1.0. Made with Blood."
+    assert named(tall, 22) == "Version 0.1.0" && named(tall, 49) == "Made with Blood"
     assert tall.slack == 0.0
     for c in tall.controls { if c.id == 22 { assert c.y == 1260.0 } }
     let low = opened(1280.0, 400.0)
@@ -108,6 +108,20 @@ test "the version stands at the bottom, or after everything on a low window" {
     redraw(mut low, 1280.0, 400.0)
     let last: f32 = 0.0
     let foot: f32 = 0.0
-    for c in low.controls { if c.id == 22 { foot = c.y } else { last = std.f32.max(last, c.y + c.h) } }
+    for c in low.controls { if c.id == 22 { foot = c.y } else if c.id != 49 { last = std.f32.max(last, c.y + c.h) } }
     assert foot >= last && foot + 20.0 <= 400.0
+}
+
+test "a long setlist gives way, so that everything under it shows" {
+    let m = opened(1280.0, 800.0)
+    let rows = ""
+    for i in 0..12 { rows.push("${if i > 0 { "," } else { "" }}{\"name\":\"S\",\"artist\":\"\",\"best\":[-1,-1,-1,-1]}") }
+    m.setlist("{\"songs\":[$rows],\"at\":0}")
+    m.net.server = true
+    for _ in 0..3 { redraw(mut m, 1280.0, 800.0) }
+    assert m.slack == 0.0
+    m.fresh = false
+    redraw(mut m, 1280.0, 1400.0)
+    redraw(mut m, 1280.0, 1400.0)
+    assert m.list_end - m.list_top == 270.0
 }

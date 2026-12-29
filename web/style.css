@@ -5,7 +5,7 @@ body{margin:0;background:#a3141b;overflow:hidden}
 /* Blood draws every screen; these are the invisible controls over it. */
 #controls{position:fixed;inset:0;overflow:clip;touch-action:none;user-select:none}
 #controls>*{position:absolute;opacity:0;box-sizing:border-box;margin:0;padding:0;border:0;font-size:12px;overflow:hidden;touch-action:none}
-#controls>button,#controls>input{cursor:pointer}
+#controls>:is(button,input,a){cursor:pointer}
 #controls>h1,#controls>p{pointer-events:none}
 /* Text fields show, so that the caret, selection and other alphabets work. */
 #controls>[type=text]{opacity:1;background:none;color:#f3e3c6;font:500 20px "Barlow Condensed","Arial Narrow",sans-serif;padding:0 12px;outline:0;user-select:text;touch-action:auto}
