@@ -256,7 +256,7 @@ over.oninput = e => {
   else { B.bg_menu_slide(game, idOf(e), +e.target.value); save(); }
 };
 over.onkeydown = e => {
-  if (e.target.type === 'text' && e.code === 'Enter' && !e.isComposing) { e.preventDefault(); over.querySelector(`[data-id="${{ [YOUR_NAME]: { scores: POST, name: 67 }[screen] || 55, [WORDS]: WORDS, [CODE]: 57, [PASSWORD]: 79 }[idOf(e)] || 74}"]`)?.click(); return; }
+  if (e.target.type === 'text' && e.code === 'Enter' && !e.isComposing) { e.preventDefault(); if (idOf(e) === YOUR_NAME && (screen === 'menu' || screen === 'settings')) { e.target.blur(); return; } over.querySelector(`[data-id="${{ [YOUR_NAME]: { scores: POST, name: 67 }[screen] || 55, [WORDS]: WORDS, [CODE]: 57, [PASSWORD]: 79 }[idOf(e)] || 74}"]`)?.click(); return; }
   const up = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: 0, ArrowUp: 0 }[e.code];
   if (up === undefined || e.target.getAttribute('role') !== 'radio') return;
   e.preventDefault(); const next = B.bg_menu_turn(game, idOf(e), up); if (screen === 'scores') loadBoard(); else if (screen !== 'edit') save(); syncControls(); over.querySelector(`[data-id="${next}"]`)?.focus();

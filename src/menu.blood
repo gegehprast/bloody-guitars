@@ -46,6 +46,7 @@ const SHARE: u32 = 44
 const ONLINE: u32 = 45
 const UNSHARE: u32 = 46
 const OFFER: u32 = 47
+const YOUR_NAME: u32 = 52
 const LEVEL: u32 = 10
 const STYLE: u32 = 20
 const KEY: u32 = 30
@@ -745,7 +746,8 @@ priv fn Menu.choice(mut m: Menu, mut p: bloody.draw.Pen, f: Frame, y: f32, id: u
 }
 
 fn Menu.show_options(mut m: Menu, mut p: bloody.draw.Pen, f: Frame, from: f32) -> f32 {
-    let y = from
+    let name = m.set.name.clone()
+    let y = bloody.boxes.field(mut p, mut m, f, from, YOUR_NAME, "Your name", name) + 8.0
     p.label("Style", f.x, y + LINE / 2.0, TEXT, BONE, .Bold, .Left, 0.0)
     let strum = m.strums()
     y = m.choice(mut p, f, y + LINE + 4.0, STYLE, "Tap: press the fret on time", !strum, true)
